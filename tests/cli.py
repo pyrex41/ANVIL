@@ -36,25 +36,26 @@ with tempfile.TemporaryDirectory(prefix="thorn cli ") as tmp:
     run(cli, "compile", problem, "-o", problem, success=False)
     if problem.read_bytes() != original:
         raise SystemExit("overwrote the input")
-    # Keep the README's worked proof and its depth boundary reproducible.
-    rail = ROOT / "examples/rail.shen"
-    source = rail.read_text()
-    if f"```shen\n{source}```" not in (ROOT / "README.md").read_text(encoding="utf-8"):
-        raise SystemExit("README and rail.shen differ")
-    trace = verify(run(cli, "prove", rail), 220)
-    for fact in (b"(rail elm pine)", b"(rail oak elm)", b"(reachable oak)"):
-        if fact not in trace:
-            raise SystemExit(f"missing railway proof step: {fact}")
+    problems = ROOT / ".deps/kernel/lib/thorn/Problems"
+    schubert = problems / "schubert.shen"
+    source = schubert.read_text()
+    trace = verify(run(cli, "prove", schubert), 5088693)
+    if b"((animal X) <-- (fox X))" not in trace:
+        raise SystemExit("missing fox rule in Steamroller proof")
     shallow = work / "shallow.shen"
-    shallow.write_text(source.replace("(thorn.depth 4)", "(thorn.depth 3)"))
+    shallow.write_text(source.replace("(thorn.defaults)", "(thorn.defaults) (thorn.depth 3)"))
     out = run(cli, "prove", shallow)
-    if ("119 inferences," not in out or "[reachable pine] is unproved" not in out
+    if ("42073 inferences," not in out or "is unproved" not in out
             or "false" not in out.splitlines() or (work / "prf.txt").read_bytes()):
         raise SystemExit(f"unexpected depth-three search: {out}")
-    journey = work / "journey"
-    run(cli, "compile", "--closed", rail, "-o", journey)
-    if verify(run(journey), 220) != trace:
-        raise SystemExit("closed program changed the railway proof")
+    steamroller = work / "steamroller"
+    run(cli, "compile", "--closed", schubert, "-o", steamroller)
+    if verify(run(steamroller), 5088693) != trace:
+        raise SystemExit("closed program changed the Steamroller proof")
+
+    first = work / "first.shen"
+    first.write_text("".join((problems / "pelletier.shen").read_text().splitlines(True)[:4]))
+    verify(run(cli, "prove", first), 416)
 
     expected = verify(run(cli, "prove", problem))
     if verify(run(cli, "prove", "--cache", problem)) != expected:

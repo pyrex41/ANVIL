@@ -13,52 +13,44 @@ git clone https://github.com/pyrex41/shen-thorn.git
 cd shen-thorn
 make
 export PATH="$PWD/build:$PATH"
-shen-thorn prove examples/rail.shen
+problems=.deps/kernel/lib/thorn/Problems
+shen-thorn prove "$problems/schubert.shen"
 ```
 
 `make` downloads and verifies Shen/JIT and the Shen kernel.
 
-The example prints `true` after 220 inferences. The proof is in `prf.txt`.
-Each query overwrites that file.
+## Schubert’s Steamroller
 
-## Reading the proof
+Does some animal eat another animal that eats every kind of grain?
 
-You’re at Oak. A train runs from Oak to Elm and another from Elm to Pine.
-Can you get to Pine?
+This is one of the problems that ships with Shen. Open
+`schubert.shen` and you’ll see rules like these inside `kb->`.
 
 ```shen
-(thorn.defaults)
-(thorn.depth 4)
-
-(kb-> [[reachable oak]
-       [rail oak elm]
-       [rail elm pine]
-       [all x [all y
-         [[[rail x y] & [reachable x]] => [reachable y]]]]])
-
-(<-kb [reachable pine])
+[all x [[fox x] => [animal x]]]
+[all x [all y [[[bird x] & [fox y]]  =>  [smaller x y]]]]
 ```
 
-`kb->` supplies three facts and a rule. If you can reach a station,
-you can reach any station with a direct train from there.
+Every fox is an animal. Every bird is smaller than every fox.
 
-`<-kb` asks about Pine. THORN works backwards. The train into Pine
-comes from Elm, so it needs to prove you can reach Elm. The train
-into Elm comes from Oak, and `[reachable oak]` is already a fact.
+The last line asks THORN to prove the claim.
 
-In [rail.shen](examples/rail.shen), change `(thorn.depth 4)` to
-`(thorn.depth 3)` and try again. THORN
-returns `false`. The route is still there, but the search stops
-[one level too soon](docs/usage.md#inside-the-railway-proof).
+```shen
+(<-kb (steamroller))
+```
+
+THORN prints `true` after 5,088,693 inferences. Open `prf.txt` to
+[follow the proof](docs/usage.md#reading-the-proof) before running
+another query, which overwrites the file.
 
 ## Compile it
 
 ```sh
-shen-thorn compile --closed examples/rail.shen -o journey
-./journey
+shen-thorn compile --closed "$problems/schubert.shen" -o steamroller
+./steamroller
 ```
 
-`journey` contains the rules and the prover. It runs the search each
+`steamroller` contains the rules and the prover. It runs the search each
 time you launch it, even on a machine without Shen. The operating
 system and architecture must match the build machine.
 

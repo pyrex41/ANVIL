@@ -20,10 +20,8 @@ Omit it if there’s no database or if the program needs to evaluate
 code or choose arbitrary functions by name at run time.
 
 `--cache` lets the prover remember failed searches within a query.
-In the [railway example](../README.md#reading-the-proof), THORN reaches Pine
-at depth four. At depth three the goal is unproved. A cache that
-remembered only “Pine failed” would miss the proof on the next
-attempt. This is one reason the cache key includes the remaining depth.
+A goal that fails at one depth may succeed when THORN tries again
+with more room. The cache therefore records the remaining depth.
 Building those keys takes time, so caching is off by default.
 
 A successful exit means the command ran. Check the verdict and any
@@ -32,40 +30,44 @@ build assumes one database, standard THORN helpers, no nested searches
 and sufficient Prolog memory. It raises the default timeout from 5 to
 1,000,000 seconds for repeatable tests. Use stock THORN if deadlines matter.
 
-## Inside the railway proof
+## Reading the proof
 
-Look at step 3 of `prf.txt`, where THORN first uses the rule.
+After running [Schubert’s Steamroller](../README.md#schuberts-steamroller),
+look for this line in `prf.txt`.
 
 ```text
-? (reachable pine)
-
-> ((reachable X) <-- (rail Y X) (reachable Y))
+||> ((animal X) <-- (fox X))
 ```
 
-THORN has renamed the variables. In the proof, `X` is the destination
-and `Y` is the station you came from. Read `<--` as “if”.
+Read it from left to right as “X is an animal if X is a fox.”
+The next question, marked `?`, asks whether a particular individual
+is a fox. THORN gives that individual a name such as `c7170` because
+the source says only that a fox exists.
 
-Put Pine in place of `X`. The first thing to find is a train into Pine.
-There’s only one in our timetable, `(rail elm pine)`, so `Y` must be Elm.
-That leaves `(reachable elm)` to prove.
-
-The same rule takes us back from Elm to Oak. This time the answer is
-already in the database. Step 7 ends the proof with `(reachable oak)`.
-
-Where did those 220 inferences go? The seven steps in the file record
-the successful proof. The count includes earlier attempts at smaller
-depths. Try stopping the search one level earlier.
+Try the same problem with a depth limit of three.
 
 ```sh
-sed 's/(thorn.depth 4)/(thorn.depth 3)/' examples/rail.shen > shallow.shen
+problems=.deps/kernel/lib/thorn/Problems
+sed 's/(thorn.defaults)/(thorn.defaults) (thorn.depth 3)/' "$problems/schubert.shen" > shallow.shen
 shen-thorn prove shallow.shen
 ```
 
-After 119 inferences you’ll see `[reachable pine] is unproved` and
-`false`. The depth limit counts more than train rides. THORN adds
-the number of conditions in a rule to the depth of each subgoal.
-Our rule has two conditions. Applying it at Pine puts Elm at depth
-two. Applying it at Elm puts Oak at depth four, just beyond the limit.
+THORN reports `is unproved` and prints `false` after 42,073 inferences.
+The search stopped before it could find the proof.
+
+## A shorter proof
+
+The first problem in Shen’s `pelletier.shen` asks whether an implication
+is equivalent to its contrapositive. If p implies q, does “not q” imply
+“not p”, and vice versa?
+
+```sh
+head -n 4 .deps/kernel/lib/thorn/Problems/pelletier.shen > first.shen
+shen-thorn prove first.shen
+```
+
+You should see `true` after 416 inferences. Running just the first
+query leaves its proof in `prf.txt` for you to read.
 
 ## When to compile
 
@@ -76,15 +78,6 @@ A closed build cost 50 ms, followed by 41 ms for the first run and
 about 40 ms per run thereafter. In that test the second run paid for
 the build. The [measurements](measurements.md) include all eight
 problems, executable sizes and instructions for repeating the experiment.
-
-To try Schubert’s problem yourself, use the copy that came with the kernel.
-
-```sh
-shen-thorn prove --cache .deps/kernel/lib/thorn/Problems/schubert.shen
-```
-
-The question is whether some animal eats another animal that eats
-all grains. THORN answers `true` after 5,088,693 inferences.
 
 ## Checking the compiler
 

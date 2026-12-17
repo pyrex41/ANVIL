@@ -1,6 +1,6 @@
 # How shen-thorn works
 
-For a worked example, start with the [railway proof](../README.md#reading-the-proof).
+For a worked example, start with [Schubert’s Steamroller](usage.md#reading-the-proof).
 This page follows the implementation from building the database to
 reusing a failed search.
 
