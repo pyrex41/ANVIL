@@ -15,8 +15,8 @@ def run(*cmd, success=True):
     return result.stdout
 
 
-def verify(output):
-    if "118 inferences," not in output or "true" not in output.splitlines():
+def verify(output, count=118):
+    if f"{count} inferences," not in output or "true" not in output.splitlines():
         raise SystemExit(f"unexpected verdict: {output}")
     proof = (work / "prf.txt").read_bytes()
     (work / "prf.txt").unlink()
@@ -36,6 +36,26 @@ with tempfile.TemporaryDirectory(prefix="thorn cli ") as tmp:
     run(cli, "compile", problem, "-o", problem, success=False)
     if problem.read_bytes() != original:
         raise SystemExit("overwrote the input")
+    # Keep the README's worked proof and its depth boundary reproducible.
+    rail = ROOT / "examples/rail.shen"
+    source = rail.read_text()
+    if f"```shen\n{source}```" not in (ROOT / "README.md").read_text(encoding="utf-8"):
+        raise SystemExit("README and rail.shen differ")
+    trace = verify(run(cli, "prove", rail), 220)
+    for fact in (b"(rail elm pine)", b"(rail oak elm)", b"(reachable oak)"):
+        if fact not in trace:
+            raise SystemExit(f"missing railway proof step: {fact}")
+    shallow = work / "shallow.shen"
+    shallow.write_text(source.replace("(thorn.depth 4)", "(thorn.depth 3)"))
+    out = run(cli, "prove", shallow)
+    if ("119 inferences," not in out or "[reachable pine] is unproved" not in out
+            or "false" not in out.splitlines() or (work / "prf.txt").read_bytes()):
+        raise SystemExit(f"unexpected depth-three search: {out}")
+    journey = work / "journey"
+    run(cli, "compile", "--closed", rail, "-o", journey)
+    if verify(run(journey), 220) != trace:
+        raise SystemExit("closed program changed the railway proof")
+
     expected = verify(run(cli, "prove", problem))
     if verify(run(cli, "prove", "--cache", problem)) != expected:
         raise SystemExit("cache changed the proof")

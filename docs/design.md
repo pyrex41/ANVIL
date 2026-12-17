@@ -1,6 +1,12 @@
-# How Shen/THORN works
+# How shen-thorn works
 
-The separate prover saves a copy of THORN's database compiler with hooks
+For a worked example, start with the [railway proof](../README.md#reading-the-proof).
+This page follows the implementation from building the database to
+reusing a failed search.
+
+## Compiling the database
+
+The prover saves a copy of THORN's database compiler with hooks
 at rule expansion and when Shen lowers a predicate to KLambda. The default specializes depth cuts, hypothesis scans
 and groups of rules with matching heads. A query-local flag enables the
 shortcuts that depend on validated predicate bindings, rule shapes and
@@ -16,7 +22,7 @@ is off, the general predicate compiler shares the prefix and leaves the
 clause tail alone. There are no child calls to prune. The standalone
 builder in `tools/thorn-program.shen` handles query extraction, dispatch
 in closed programs and saving the executable. Both are loaded once when
-building the optional prover.
+building the prover.
 
 The Prolog expansion normally gives a single rule whose arguments are
 distinct variables. When it has the generated lock binding, no protected
@@ -32,6 +38,8 @@ from the kernel's clause constructors. It also shares proof matching
 for Horn facts with the same generated binding sequence. Sharing after
 lowering preserves the order in which Shen allocates generated names.
 
+## Choosing a predicate at query time
+
 With at most 16 validated predicates the top-level goal can call one
 directly at each depth. Larger databases keep the computed call so the
 JIT need not compile a long chain of tests on first use. The query checks
@@ -45,6 +53,8 @@ A query can also name a predicate absent from the database. THORN
 tries that name only against hypotheses. It never becomes a dispatch
 target. A name recorded before a tautology was discarded still counts
 as a database predicate and needs a validated definition.
+
+## Trying hypotheses and cutting branches
 
 For eligible queries one pass tries same-sign hypotheses in
 order and remembers the first opposite-sign loop. Only after exhausting
@@ -63,6 +73,8 @@ before skipping the branch. Consecutive rules with the same literal
 can share the check. An argument mismatch, an aliased proof variable
 or too little space for the skipped allocations keeps the ordinary path.
 
+## Ruling out irrelevant equations
+
 Each predicate checks the rewrite depth before building the list of
 subterms. A shared function checks the index and passes the same list
 to THORN when the index cannot rule out a match.
@@ -75,6 +87,14 @@ use the depth and hypothesis checks, but ordinary THORN handles rewriting
 within the depth limit. The shortcut also needs room for four proof
 variables, the other side of the equation and the equality timeout
 variable. When fewer than six slots remain it runs the original clauses.
+
+## When can a failure be reused?
+
+Suppose a rule asks for `A` and then `B`. If `A` succeeds but `B`
+fails, the whole call may return failure. Recording that result as
+“`A` failed” would be wrong. The continuation is the work that follows
+a successful answer to `A`. The cache watches whether the search ever
+entered that continuation.
 
 With failure caching enabled explicitly, the prover can store a failure
 for an eligible pure predicate in a query-local dictionary. The search
@@ -104,6 +124,14 @@ The sample starts over for each query. This bounds repeated work on
 long keys when late probes keep missing, while leaving earlier calls
 eligible for reuse.
 
+## Bounding live Prolog variables
+
+A call that failed normally with plenty of space might run out of
+memory on another attempt. Reusing the first failure would hide that
+error. To omit the exact allocation offset from the key, we need an
+upper bound on how many variable slots can be live at once. Below, a
+ticket is one such slot.
+
 Count all `shen.newpv` sites in the largest generated predicate before
 installing wrappers. Each site in a clause can hold at most one ticket
 in that activation. A failed alternative unwinds its tickets through
@@ -129,8 +157,9 @@ and rounds each multiplication by 3/2 up to the next integer. It keeps
 one depth and size pair for the database. Shrinking the vector later
 can only disable sharing.
 
-At query
-entry the prover checks the predicate bindings and search settings. A
+## Query lifetime and standalone programs
+
+At query entry the prover checks the predicate bindings and search settings. A
 discarded tautology can leave a predicate without a compiled definition.
 A database with such a predicate skips cache installation.
 It releases the dictionary on return or error. Successful answers
