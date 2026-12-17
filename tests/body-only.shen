@@ -1,0 +1,5 @@
+(thorn.defaults)
+(set thorn.*depth* 12)
+(kb-> [[all y [[[r b y] & [[q b] & [p y]]] => [q b]]]])
+(<-kb [all x [[r x a] => [r x [g a]]]])
+(<-kb [q [g a]])

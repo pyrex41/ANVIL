@@ -1,0 +1,5 @@
+/.deps/
+/build/
+/prf.txt
+__pycache__/
+*.pyc
