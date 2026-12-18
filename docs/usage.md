@@ -1,13 +1,30 @@
-# Using shen-thorn
+# Using ANVIL
 
 Run these examples from the [checkout](../README.md#try-it) with `build` on your PATH.
 
 ## Commands
 
 ```text
-shen-thorn prove [--cache] FILE
-shen-thorn compile [--closed] [--cache] FILE -o EXECUTABLE
+anvil prove [--cache] FILE
+anvil compile [--closed] [--cache] FILE -o EXECUTABLE
+anvil solve FILE
+anvil verify FILE
+anvil forge [--closed] [--print-kl] FILE -e ENTRY -o EXECUTABLE [FN ...]
 ```
+
+`prove` and `compile` preserve stock THORN inference counts and proof traces.
+`solve` enables ANVIL’s Maude-style `(B, E, R)` KBO normalizer and bounded
+Knuth-Bendix completion ahead of THORN search (unlocking equational problems
+such as `groups.shen`).
+`verify` runs `defverified` rule extraction, `-m prop` counterexample fuzzing,
+and build-time equational, native `egraph`, inductive, and THORN verification
+(`anvil.verify-law`).
+`forge` runs verification at build time, supercompiles the listed functions
+(`FN ...`) using proved laws, bidirectional `egraph` saturation with
+cost-guided KLambda extraction, and 1st Futamura unfolding/folding, and saves
+a standalone native executable starting at `ENTRY` (`--closed` tree-shakes
+THORN and verification scaffolding out of the binary; `--print-kl` prints each
+specialized function’s residual KLambda).
 
 Only use trusted files. Both commands run Shen code. In particular,
 `compile` runs the setup in your file, including `kb->`. It saves the
@@ -30,6 +47,46 @@ build assumes one database, standard THORN helpers, no nested searches
 and sufficient Prolog memory. It raises the default timeout from 5 to
 1,000,000 seconds for repeatable tests. Use stock THORN if deadlines matter.
 
+## E-graph algebraic factoring (`examples/factor.shen`)
+
+Verified equations (such as distributivity) and declared AC/comm/assoc
+operators are registered bidirectionally in Shen/JIT’s native `egraph` module
+without KBO looping. During `forge`, pure KLambda subexpressions are saturated
+and extracted under a cost model (`anvil.kl-cost`) that penalizes allocations,
+function calls, and multiplications:
+
+```sh
+anvil forge --closed --print-kl examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
+./factor-app
+```
+
+`factor-expr` (`(+ (* A B) (* A C))`) and `factor-comm` (`(+ (* B A) (* C A))`)
+extract to a single multiplication and addition, while `factor-fold`
+(`(+ (* X 2) (* X 3))`) factors and constant-folds to `(* 5 X)`.
+
+## Multi-step proof plans, Peano induction & automated case-splitting
+
+`tools/anvil-plan.shen` and `tools/anvil-planner.shen` are built into `anvil`
+for multi-stage THORN developments that chain proved lemmas into the running
+database and collect cumulative `prf.txt` transcripts:
+
+- **`plan.begin`, `plan.lemma`, `plan.induct-nat`, `plan.save-transcript`**:
+  Drive incremental proofs and Peano induction while resetting
+  `anvil.memo.loaded` between `kb->` reloads. When `plan.begin` is called with
+  `Rewrite? = false`, formulas using `=` are desugared to `thorn.eq` before
+  `kb->`/`<-kb` so general rewriting (`rewriteA+B`) stays disabled while
+  `prf.txt` still prints `(X = Y)`.
+- **`anvil.auto-prove-cases`**: Uses native `egraph` congruence closure and
+  bounded disjunctive case-splitting to discover 1-hop symmetry, transitivity,
+  congruence, and line-uniqueness lemmas, prunes unused branches via backward
+  DAG reachability, and certifies every surviving lemma with `plan.lemma`.
+
+```sh
+anvil prove examples/add-assoc.shen       # writes add-associative-proof.txt
+anvil prove examples/geo169-slice.shen    # writes geo169-slice-proof.txt
+anvil prove examples/auto-geo169.shen     # writes auto-geo169-proof.txt
+```
+
 ## Reading the proof
 
 After running [Schubert’s Steamroller](../README.md#schuberts-steamroller),
@@ -49,7 +106,7 @@ Try the same problem with a depth limit of three.
 ```sh
 problems=.deps/kernel/lib/thorn/Problems
 sed 's/(thorn.defaults)/(thorn.defaults) (thorn.depth 3)/' "$problems/schubert.shen" > shallow.shen
-shen-thorn prove shallow.shen
+anvil prove shallow.shen
 ```
 
 THORN reports `is unproved` and prints `false` after 42,073 inferences.
@@ -63,7 +120,7 @@ is equivalent to its contrapositive. If p implies q, does “not q” imply
 
 ```sh
 head -n 4 .deps/kernel/lib/thorn/Problems/pelletier.shen > first.shen
-shen-thorn prove first.shen
+anvil prove first.shen
 ```
 
 You should see `true` after 416 inferences. Running just the first
@@ -81,7 +138,7 @@ problems, executable sizes and instructions for repeating the experiment.
 
 ## Checking the compiler
 
-THORN already compiles rules into Prolog predicates. `shen-thorn`
+THORN already compiles rules into Prolog predicates. `anvil`
 specializes some of that code. For example, it can skip building a call
 that would immediately exceed the depth limit, while still counting
 the inferences THORN would have made.

@@ -15,5 +15,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: make
       - run: make test-cli
+      - run: make test-anvil
       - run: make test-image
       - run: make test-properties

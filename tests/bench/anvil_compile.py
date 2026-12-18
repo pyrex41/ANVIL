@@ -61,7 +61,7 @@ def check_proof_offsets():
 def check_scan_fallback(prover, root):
     # Mixed clause shapes must fall back without asking to track a partial function.
     for mode in ("", "auto auto auto", "0 true auto"):
-        config = ["-e", f"(thorn.memo.configure {mode})"] if mode else []
+        config = ["-e", f"(anvil.memo.configure {mode})"] if mode else []
         out = subprocess.check_output(
             [prover, "eval", *config, "-e", "(thorn.defaults)", "-e", "(set thorn.*depth* 2)",
              "-e", "(kb-> [[all x [[[r x a] => [p a]] => [r a x]]]])", "-e", "(<-kb [p a])"],
@@ -74,7 +74,7 @@ def check_scan_fallback(prover, root):
 def check_prolog_memory(prover, baseline, root, stock):
     # At 12 slots the timeout clause runs out of room, at 16 the child
     # cut does, and at 30 a hit used to hide a deeper allocation failure.
-    source = (REPO / "tests/bench/thorn-horn-stress.shen").read_text()
+    source = (REPO / "tests/bench/anvil-horn-stress.shen").read_text()
     database, query = source.split("(<-kb")
     args = ["-e", database, "-e", "(set thorn.*depth* 5)"]
     for slots in (12, 16, 30):
@@ -86,17 +86,17 @@ def check_prolog_memory(prover, baseline, root, stock):
 
     # Install with the ordinary vector size, then shrink it. Ignoring
     # the offset unconditionally gives 5087 inferences instead of 3358.
-    search = (REPO / "tests/bench/thorn-search-stress.shen").read_text()
+    search = (REPO / "tests/bench/anvil-search-stress.shen").read_text()
     nonhorn = ["-e", search.split("(<-kb", 1)[0], "-e", "(set thorn.*depth* 8)",
                "-e", "(set shen.*prolog-memory* 37)", "-e", "(<-kb [~ [exists x [exists y [p d]]]])"]
 
     # Install with room for budget zero only, then grow the vector. Both
     # searches have enough free slots for that estimate. Observe the key
     # before storage, since a wrong key need not produce a hit.
-    probe = """(define thorn.scan.miss Slot [Offset Budget | _] B L C Go ->
+    probe = """(define anvil.scan.miss Slot [Offset Budget | _] B L C Go ->
                  (do (output "KEY ~A ~A ~A~%" Budget Offset (<-address B 1)) (Go C)))"""
     out = subprocess.check_output(
-        [prover, "eval", "-e", "(thorn.memo.configure 0 true auto)",
+        [prover, "eval", "-e", "(anvil.memo.configure 0 true auto)",
          "-e", "(set shen.*prolog-memory* 300)", *nonhorn[:2],
          "-e", "(set thorn.*depth* 1)", "-e", "(set shen.*prolog-memory* 1000)",
          "-e", probe, *nonhorn[-2:]], cwd=root, text=True, timeout=30)
@@ -111,12 +111,12 @@ def check_prolog_memory(prover, baseline, root, stock):
         return re.findall(r"no room for a variable at (\d+)\s+run time: .*? secs\s+"
                           r"(\d+) inferences,", out)
 
-    reference = trace([baseline, "eval", "-l", REPO / "tests/thorn-setup.shen"], stock)
+    reference = trace([baseline, "eval", "-l", REPO / "tests/anvil-setup.shen"], stock)
     if reference != [("12", "10"), ("16", "19"), ("30", "297"), ("13", "49"), ("17", "53"),
                      ("37", "3358")]:
         raise SystemExit(f"unexpected stock Prolog exhaustion trace {reference}")
     for mode in ("", "auto auto auto", "0 true auto"):
-        config = ["-e", f"(thorn.memo.configure {mode})"] if mode else []
+        config = ["-e", f"(anvil.memo.configure {mode})"] if mode else []
         actual = trace([prover, "eval", *config], root)
         if actual != reference:
             raise SystemExit(f"wrong Prolog exhaustion trace {mode or 'default'} {actual}")
@@ -130,8 +130,8 @@ def check_literal_heads(prover, baseline, root, stock):
                        [p z] [[q f] v [r g]]])
                 (<-kb [p a]) (<-kb [p b]) (<-kb [exists x [p x]]) (<-kb [p z])"""
     watch = """(set bench.calls 0)
-               (set bench.batch (shen-jit.function thorn.scan.batch?))
-               (define thorn.scan.batch?
+               (set bench.batch (shen-jit.function anvil.scan.batch?))
+               (define anvil.scan.batch?
                  S B L K R P X N Y ->
                    (let F (value bench.batch) Result (F S B L K R P X N Y)
                      (do (if (and Result (= P 12)) (set bench.calls (+ (value bench.calls) 1)) skip)
@@ -151,9 +151,9 @@ def check_literal_heads(prover, baseline, root, stock):
             path.unlink()
         return lines, proofs
 
-    ref, proofs = run([baseline, "eval", "-l", REPO / "tests/thorn-setup.shen", *AUDIT], stock)
+    ref, proofs = run([baseline, "eval", "-l", REPO / "tests/anvil-setup.shen", *AUDIT], stock)
     for mode in ("", "auto auto auto", "0 true auto"):
-        config = ["-e", f"(thorn.memo.configure {mode})"] if mode else []
+        config = ["-e", f"(anvil.memo.configure {mode})"] if mode else []
         check = '(if (> (value bench.calls) 0) ok (error "missing literal depth cut"))'
         lines, got = run([prover, "eval", *AUDIT, *config, "-e", watch], root, "-e", check)
         if lines != ref or not all(same_proof(a, b, source.encode()) for a, b in zip(proofs, got)):
@@ -164,12 +164,12 @@ def check_lock_guard(prover, root):
     # Simulate a predicate that closes the already-open lock without calling
     # the continuation. An exhausted search with an open lock is the control.
     probe = """(define bench.lock-probe Closes ->
-                   (let _ (set thorn.memo.capacity 4)
-                        Table (set thorn.memo.cache (shen.dict 4))
-                        _ (set thorn.memo.orig (/. S T H D M R B L K C
+                   (let _ (set anvil.memo.capacity 4)
+                        Table (set anvil.memo.cache (shen.dict 4))
+                        _ (set anvil.memo.orig (/. S T H D M R B L K C
                                                   (if Closes (shen.lock K L) false)))
                         L (address-> (absvector 3) 1 true)
-                        Result (thorn.memo.miss 0 0 0 0 0 0 0 L 1
+                        Result (anvil.memo.miss 0 0 0 0 0 0 0 L 1
                                  (freeze (error "unexpected continuation")) [test])
                      [Result (shen.unlocked? L) (shen.dict-count Table)]))
                  (let Open (bench.lock-probe false) Closed (bench.lock-probe true)
@@ -185,7 +185,7 @@ def check_hypotheses(prover, baseline, root, stock):
     probe = """(kb-> [[[p z z] v [q z]]])
     (set thorn.*show?* false)
     (set thorn.*timeout* (+ (get-time unix) 1000000))
-    (set thorn.scan.active true)
+    (set anvil.scan.active true)
     (define bench.walk
       H Accept ->
         (let B (shen.prolog-vector)
@@ -214,16 +214,16 @@ def check_hypotheses(prover, baseline, root, stock):
     # An unrecorded name resolves against hypotheses. It is never a
     # computed call, even next to a compiled predicate in the same goal.
     mixed = "[[absent a] => [[p a] & [absent a]]]"
-    guard = f"""(if (and (thorn.scan.eligible? {mixed})
-                         (not (thorn.scan.eligible? [p a b]))
-                         (not (thorn.scan.eligible? [call a]))
-                         (not (thorn.scan.eligible? [a = b]))
-                         (not (thorn.scan.axiom? [absent a] [p q])))
+    guard = f"""(if (and (anvil.scan.eligible? {mixed})
+                         (not (anvil.scan.eligible? [p a b]))
+                         (not (anvil.scan.eligible? [call a]))
+                         (not (anvil.scan.eligible? [a = b]))
+                         (not (anvil.scan.axiom? [absent a] [p q])))
                      ok (error "wrong predicate eligibility"))"""
     traces = []
     path = root / "hypotheses.shen"
     path.write_text(probe)
-    for cmd, cwd in [([baseline, "eval", "-l", REPO / "tests/thorn-setup.shen"], stock),
+    for cmd, cwd in [([baseline, "eval", "-l", REPO / "tests/anvil-setup.shen"], stock),
                      ([prover, "eval"], root)]:
         out = subprocess.check_output([*cmd, "-l", path], cwd=cwd, text=True, timeout=30)
         traces.append([line for line in out.splitlines() if line.startswith(("[true ", "[false "))])
@@ -254,13 +254,13 @@ def check_lowering(prover, root):
         raise SystemExit(f"unexpected single-predicate compiler output: {out}")
     # Compare the complete definition and the *next* generated name. The
     # latter can become a Skolem constant in a later query.
-    probe = """(set bench.lower (shen-jit.function thorn.scan.lower))
-    (set bench.renamer (shen-jit.function thorn.scan.rename))
+    probe = """(set bench.lower (shen-jit.function anvil.scan.lower))
+    (set bench.renamer (shen-jit.function anvil.scan.rename))
     (set bench.renamed false)
-    (define thorn.scan.rename
+    (define anvil.scan.rename
       X Env -> (do (set bench.renamed true) ((value bench.renamer) X Env)))
     (set bench.checked 0)
-    (define thorn.scan.lower
+    (define anvil.scan.lower
       X -> (let Start (value shen.*gensym*)
                 Actual ((value bench.lower) X)
                 End (value shen.*gensym*)
@@ -273,10 +273,10 @@ def check_lowering(prover, root):
            [all x [all y [all z [[[edge x z] & [path z y]] => [path x y]]]]]])
     (if (and (value bench.renamed) (>= (value bench.checked) 2))
         ok (error "missed generated rules"))
-    (thorn.scan.lower (protect [define bench.shadow X B L K C ->
+    (anvil.scan.lower (protect [define bench.shadow X B L K C ->
         [let K [+ K 1] [let X [lambda Y [C X Y]] [lambda K [X K]]]]]))
     (set bench.renamed false)
-    (thorn.scan.lower (protect [define bench.literal B L K C ->
+    (anvil.scan.lower (protect [define bench.literal B L K C ->
         [let K [+ K 1] [protect Y]]]))
     (if (value bench.renamed) (error "renamed protected variable") ok)"""
     subprocess.run([prover, "eval", "-e", probe], cwd=root, check=True,
@@ -290,7 +290,7 @@ def check_dispatch(prover, baseline, root, stock):
     large = "(kb-> [" + " ".join(f"[rel{i} a]" for i in range(17)) + "])"
     fallback = ["-e", "(set bench.original (shen-jit.function thorn.running-F))", "-e", large,
                 "-e", """(if (and (shen-jit.same? (value bench.original) (shen-jit.function thorn.running-F))
-                                  (thorn.scan.eligible? [rel16 a]))
+                                  (anvil.scan.eligible? [rel16 a]))
                               ok (error "wrong large database dispatch"))"""]
     subprocess.run([prover, "eval", *fallback], cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=30)
     # The kernel dispatches large databases through fn. Closed images
@@ -301,16 +301,16 @@ def check_dispatch(prover, baseline, root, stock):
         (<-kb (if (trap-error (do (get rel16 shen.lambda-form (value *property-vector*)) true)
                               (/. E false))
                   (error "premature lambda form") [rel16 a]))
-        (<-kb (if (thorn.scan.eligible? [rel16 a]) [rel16 a]
+        (<-kb (if (anvil.scan.eligible? [rel16 a]) [rel16 a]
                   (error "lost closed dispatch after first query")))
         (<-kb (do (put rel16 shen.lambda-form (fn hd) (value *property-vector*))
-                  (if (thorn.scan.eligible? [rel16 a])
+                  (if (anvil.scan.eligible? [rel16 a])
                       (error "ignored replaced form") [rel15 a])))""")
     subprocess.run([prover, "script", REPO / "tests/compile.shen", "--closed", source, "-o", exe],
                    cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=30)
     subprocess.run([exe], cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=30)
     subprocess.run([prover, "eval", "-e", db, "-e", "(update-lambda-table r 11)",
-                    "-e", '(if (thorn.scan.eligible? [q a]) (error "changed arity") ok)'],
+                    "-e", '(if (anvil.scan.eligible? [q a]) (error "changed arity") ok)'],
                    cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=30)
     changed = "(put q shen.lambda-form (fn hd) (value *property-vector*))"
     replaced = "(kb-> [[r b] [all x [[r x] => [q x]]]])"
@@ -320,11 +320,11 @@ def check_dispatch(prover, baseline, root, stock):
         args = ["-e", db] + (["-e", edit] if edit else [])
         query = ["-e", f"(<-kb {goal})"]
         eligible = "true" if not edit and goal != "[q a b]" else "false"
-        guard = f"""(if (and (= (thorn.scan.eligible? {goal}) {eligible})
-                             (= 1 (occurrences thorn.scan.check (ps thorn.scan.start))))
+        guard = f"""(if (and (= (anvil.scan.eligible? {goal}) {eligible})
+                             (= 1 (occurrences anvil.scan.check (ps anvil.scan.start))))
                         ok (error "wrong direct call guard"))"""
         direct = ["-e", '(define thorn.apply F X -> (error "missed direct call"))'] if eligible == "true" else []
-        for cmd, cwd in [([baseline, "eval", "-l", REPO / "tests/thorn-setup.shen", *args], stock),
+        for cmd, cwd in [([baseline, "eval", "-l", REPO / "tests/anvil-setup.shen", *args], stock),
                          ([prover, "eval", *args, "-e", guard, *direct], root)]:
             proof = cwd / "prf.txt"
             proof.unlink(missing_ok=True)
@@ -342,22 +342,22 @@ def check_discarded_predicate(prover, baseline, root, stock):
     # q is recorded before THORN discards the tautology that defines it.
     database = ["-e", "(kb-> [[[q a] => [q a]] [[r a] v [p a]]])"]
     query = ["-e", "(<-kb [p a])"]
-    stock_host = [baseline, "eval", "-l", REPO / "tests/thorn-setup.shen"]
+    stock_host = [baseline, "eval", "-l", REPO / "tests/anvil-setup.shen"]
     reference = subprocess.check_output([*stock_host, *AUDIT, *database, *query],
                                         cwd=stock, text=True, timeout=30)
     check = thorn_ok(["565 inferences", "[p a] is unproved"])
     if not check(reference) or (stock / "proof-1").read_bytes():
         raise SystemExit("unexpected stock result for the discarded predicate")
     unused = """(if (and (element? q (value thorn.*predicates*))
-                          (= [] (value thorn.scan.entries))
-                          (not (value thorn.memo.ready)))
+                          (= [] (value anvil.scan.entries))
+                          (not (value anvil.memo.ready)))
                      ok (error "installed cache for an undefined predicate"))"""
     # No validated search is possible here. Even constructing the terms
     # for a speculative scan would repeat work before falling back.
-    forbid_scan = """(define thorn.scan.check S D M R B L ->
+    forbid_scan = """(define anvil.scan.check S D M R B L ->
                          (error "scanned an ineligible database"))"""
     for depth, late in (("auto", "auto"), ("0", "true")):
-        configure = ["-e", f"(thorn.memo.configure {depth} {late} auto)"]
+        configure = ["-e", f"(anvil.memo.configure {depth} {late} auto)"]
         out = subprocess.check_output([prover, "eval", *AUDIT, *configure, *database,
                                        "-e", unused, "-e", forbid_scan, *query], cwd=root, text=True, timeout=30)
         if not check(out) or (root / "proof-1").read_bytes():
@@ -408,17 +408,17 @@ def check_equation_rule(prover, baseline, root, stock):
     db, query, expected, proved, _ = cases[-1]
     cases.append((db.replace("*depth* 6", "*depth* 8"), query,
                   ["37961 inferences", expected[1]], proved, True))
-    guard = """(if (and (cons? (value thorn.scan.entries)) (= false (value thorn.rw.roots)))
+    guard = """(if (and (cons? (value anvil.scan.entries)) (= false (value anvil.rw.roots)))
                    true (error "expected search with unindexed equality"))"""
-    modes = [([baseline, "eval", "-l", REPO / "tests/thorn-setup.shen"], stock, [], False)]
+    modes = [([baseline, "eval", "-l", REPO / "tests/anvil-setup.shen"], stock, [], False)]
     for config in ("", "auto auto auto", "0 true auto"):
-        args = ["-e", f"(thorn.memo.configure {config})"] if config else []
+        args = ["-e", f"(anvil.memo.configure {config})"] if config else []
         modes.append(([prover, "eval", *args], root, ["-e", guard], bool(config)))
     for db, query, expected, proved, reuse in cases:
         for cmd, cwd, check, cached in modes:
             verify = []
             if reuse and cached:
-                verify = ["-e", '(if (> (value thorn.memo.hits) 0) true (error "no equation cache hit"))']
+                verify = ["-e", '(if (> (value anvil.memo.hits) 0) true (error "no equation cache hit"))']
             out = subprocess.check_output([*cmd, *AUDIT, "-e", db, *check, "-e", query, *verify],
                                           cwd=cwd, text=True, timeout=30)
             proof = (cwd / "proof-1").read_bytes()
@@ -440,8 +440,8 @@ def check_late_probes(prover, root):
     calls = []
     for capacity in ("auto", "8192"):
         out = subprocess.check_output(
-            [prover, "eval", "-e", f"(thorn.memo.configure 0 true {capacity})", "-e", problem,
-             "-e", "(value thorn.memo.calls)"], cwd=root, text=True, timeout=30)
+            [prover, "eval", "-e", f"(anvil.memo.configure 0 true {capacity})", "-e", problem,
+             "-e", "(value anvil.memo.calls)"], cwd=root, text=True, timeout=30)
         if "92321 inferences," not in out or "is unproved" not in out:
             raise SystemExit(f"wrong cold search at capacity {capacity}: {out}")
         calls.append(int(out.strip().splitlines()[-1]))
@@ -449,12 +449,12 @@ def check_late_probes(prover, root):
         raise SystemExit(f"expected fewer late probes with automatic capacity: {calls}")
 
     # The second stress query finds a late hit before the sample expires.
-    database = (REPO / "tests/bench/thorn-search-stress.shen").read_text().split("(<-kb", 1)[0]
+    database = (REPO / "tests/bench/anvil-search-stress.shen").read_text().split("(<-kb", 1)[0]
     out = subprocess.check_output(
-        [prover, "eval", "-e", "(thorn.memo.configure 0 true auto)", "-e", database,
+        [prover, "eval", "-e", "(anvil.memo.configure 0 true auto)", "-e", database,
          "-e", "(set thorn.*depth* 8)", "-e", "(<-kb [~ [exists x [exists y [p d]]]])",
-         "-e", """(if (and (> (value thorn.memo.hits) 0) (value thorn.scan.late)
-                           (= 0 (value thorn.scan.sample)))
+         "-e", """(if (and (> (value anvil.memo.hits) 0) (value anvil.scan.late)
+                           (= 0 (value anvil.scan.sample)))
                       ok (error "lost late reuse"))"""], cwd=root, text=True, timeout=30)
     if "6336 inferences," not in out:
         raise SystemExit(f"wrong late reuse search: {out}")
@@ -468,11 +468,11 @@ def check_cache(prover, root, problems):
     for call, message in (("(<-kb [p a])", "nested THORN search"),
                           ("(kb-> [[p b]])", "cannot replace a database")):
         out = subprocess.check_output([
-            prover, "eval", "-e", "(thorn.memo.configure auto auto auto)",
+            prover, "eval", "-e", "(anvil.memo.configure auto auto auto)",
             "-e", "(kb-> [[p a]])",
             "-e", f"(define thorn.timeout? -> (do {call} false))",
             "-e", "(<-kb [p a])",
-            "-e", """(if (and (not (value thorn.scan.active)) (= [] (value thorn.memo.cache)))
+            "-e", """(if (and (not (value anvil.scan.active)) (= [] (value anvil.memo.cache)))
                          ok (error "search state leaked"))""",
             "-e", "(define thorn.timeout? -> false)",
             "-e", "(<-kb [p a])"], cwd=root, text=True, timeout=30)
@@ -482,32 +482,32 @@ def check_cache(prover, root, problems):
     # Facts retain the original clause tail and the shared search prefix.
     # A deadline changed after compilation must disable the shortcuts.
     subprocess.run([prover, "eval", "-e", "(kb-> [[p a] [q b]])",
-                    "-e", """(if (and (thorn.memo.eligible? [p a])
+                    "-e", """(if (and (anvil.memo.eligible? [p a])
                                       (= 1 (occurrences thorn.show (ps p)))
-                                      (= 0 (occurrences thorn.scan.fact (ps p))))
+                                      (= 0 (occurrences anvil.scan.fact (ps p))))
                                  ok (error "unexpected fact specialization"))""",
                     "-e", "(set thorn.*time-allowed* 1)",
-                    "-e", '(if (thorn.memo.eligible? [p a]) (error "ignored deadline") ok)'],
+                    "-e", '(if (anvil.memo.eligible? [p a]) (error "ignored deadline") ok)'],
                    cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=30)
     # The default specializes validated searches without a failure table.
-    for name, pred, guard in (("schubert", "eats", "thorn.scan.start"), ("ec", "p", "thorn.memo.skip?")):
-        check = f"""(if (and (= 0 (value thorn.memo.capacity))
-                              (not (value thorn.scan.active))
-                              (= [] (value thorn.memo.cache))
+    for name, pred, guard in (("schubert", "eats", "anvil.scan.start"), ("ec", "p", "anvil.memo.skip?")):
+        check = f"""(if (and (= 0 (value anvil.memo.capacity))
+                              (not (value anvil.scan.active))
+                              (= [] (value anvil.memo.cache))
                               (> (occurrences {guard} (ps {pred})) 0)
-                              (= 0 (occurrences thorn.memo.cache (ps {pred})))
-                              (not (trap-error (do (value thorn.memo.calls) true) (/. E false))))
+                              (= 0 (occurrences anvil.memo.cache (ps {pred})))
+                              (not (trap-error (do (value anvil.memo.calls) true) (/. E false))))
                          ok (error "wrong default specialization"))"""
         subprocess.run([prover, "eval", "-l", problems / f"Problems/{name}.shen", "-e", check],
                        cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=60)
         proof.unlink()
-    default = [prover, "eval", "-e", "(thorn.memo.configure auto auto 0)", "-l", source,
-               "-e", """(if (and (= 0 (value thorn.memo.capacity))
-                                  (= [] (value thorn.memo.cache))
-                                  (= [] (value thorn.scan.entries))
-                                  (= 0 (occurrences thorn.scan.check (ps eats)))
-                                  (= 0 (occurrences thorn.scan.start (ps eats)))
-                                  (not (trap-error (do (value thorn.memo.search) true) (/. E false))))
+    default = [prover, "eval", "-e", "(anvil.memo.configure auto auto 0)", "-l", source,
+               "-e", """(if (and (= 0 (value anvil.memo.capacity))
+                                  (= [] (value anvil.memo.cache))
+                                  (= [] (value anvil.scan.entries))
+                                  (= 0 (occurrences anvil.scan.check (ps eats)))
+                                  (= 0 (occurrences anvil.scan.start (ps eats)))
+                                  (not (trap-error (do (value anvil.memo.search) true) (/. E false))))
                              ok (error "cache code installed without opt-in"))"""]
     out = subprocess.check_output(default, cwd=root, text=True, timeout=60)
     if not proof.read_bytes() or out.count("5088693 inferences,") != 1:
@@ -515,15 +515,15 @@ def check_cache(prover, root, problems):
 
     reference = None
     for capacity in ("auto", "1"):
-        options = ["-e", f"(thorn.memo.configure auto auto {capacity})"]
+        options = ["-e", f"(anvil.memo.configure auto auto {capacity})"]
         cmd = [prover, "eval", *options, "-l", source,
-               "-e", """(let Hits (value thorn.memo.hits)
-                       _ (if (= [] (value thorn.memo.cache)) ok (error "leaked cache"))
-                       _ (if (and (not (value thorn.memo.ready)) (cons? (value thorn.scan.entries)))
+               "-e", """(let Hits (value anvil.memo.hits)
+                       _ (if (= [] (value anvil.memo.cache)) ok (error "leaked cache"))
+                       _ (if (and (not (value anvil.memo.ready)) (cons? (value anvil.scan.entries)))
                              ok (error "missing non-Horn cache wrappers"))
                        _ (<-kb (steamroller))
-                       Late (trap-error (do (thorn.memo.configure auto auto auto) false) (/. E true))
-                    (if (and Late (= Hits (value thorn.memo.hits)) (= [] (value thorn.memo.cache)))
+                       Late (trap-error (do (anvil.memo.configure auto auto auto) false) (/. E true))
+                    (if (and Late (= Hits (value anvil.memo.hits)) (= [] (value anvil.memo.cache)))
                         Hits (error "wrong second search")))"""]
         proof.unlink()
         out = subprocess.check_output(cmd, cwd=root, text=True, timeout=60)
@@ -539,8 +539,8 @@ def check_cache(prover, root, problems):
                (kb-> [[p a] [all x [[p [g x]] => [p x]]]
                       [all x [[[p [g x]] & [p a]] => [p x]]]])
                (<-kb [p b])"""
-    cmd = [prover, "eval", "-e", "(thorn.memo.configure 0 true auto)", "-e", mixed,
-           "-e", """(if (and (= 1 (value thorn.memo.step)) (> (value thorn.memo.hits) 0))
+    cmd = [prover, "eval", "-e", "(anvil.memo.configure 0 true auto)", "-e", mixed,
+           "-e", """(if (and (= 1 (value anvil.memo.step)) (> (value anvil.memo.hits) 0))
                          ok (error "mixed Horn depth bands"))"""]
     proof.unlink()
     out = subprocess.check_output(cmd, cwd=root, text=True, timeout=30)
@@ -551,21 +551,21 @@ def check_cache(prover, root, problems):
     source = problems / "Problems/ec.shen"
     proof.unlink()
     # Proofs alone cannot detect dormant cache checks in the default predicate.
-    cmd = [prover, "eval", "-e", "(thorn.memo.configure auto auto 0)", "-l", source, "-e",
+    cmd = [prover, "eval", "-e", "(anvil.memo.configure auto auto 0)", "-l", source, "-e",
            """(let Code (ps p)
-                (if (and (= 0 (occurrences thorn.memo.skip? Code))
-                         (= 0 (occurrences thorn.memo.cache Code)))
+                (if (and (= 0 (occurrences anvil.memo.skip? Code))
+                         (= 0 (occurrences anvil.memo.cache Code)))
                     true (error "cache checks in default Horn search")))"""]
     out = subprocess.check_output(cmd, cwd=root, text=True, timeout=60)
     reference = proof.read_bytes()
     if not reference or out.count("4144451 inferences,") != 1:
         raise SystemExit("EC default cache check failed")
     proof.unlink()
-    cmd = [prover, "eval", "-e", "(thorn.memo.configure auto auto auto)", "-l", source,
-           "-e", """(if (and (value thorn.memo.ready) (= 2 (value thorn.memo.step))
-                         (> (occurrences thorn.memo.skip? (ps p)) 0)
-                         (> (occurrences thorn.scan.active (ps p)) 0))
-                       (value thorn.memo.hits) (error "missing Horn depth bands"))"""]
+    cmd = [prover, "eval", "-e", "(anvil.memo.configure auto auto auto)", "-l", source,
+           "-e", """(if (and (value anvil.memo.ready) (= 2 (value anvil.memo.step))
+                         (> (occurrences anvil.memo.skip? (ps p)) 0)
+                         (> (occurrences anvil.scan.active (ps p)) 0))
+                       (value anvil.memo.hits) (error "missing Horn depth bands"))"""]
     out = subprocess.check_output(cmd, cwd=root, text=True, timeout=60)
     if (not same_proof(reference, proof.read_bytes(), source.read_bytes()) or out.count("4144451 inferences,") != 1
             or int(out.strip().splitlines()[-1]) <= 0):
@@ -591,14 +591,14 @@ def problem_cases():
 
 
 def bench_search_stress(prover, baseline, root, stock, clock, rounds, cache):
-    options = ["-e", "(thorn.memo.configure auto auto auto)"] if cache else []
+    options = ["-e", "(anvil.memo.configure auto auto auto)"] if cache else []
     jobs = [
-        ("stock", stock, [baseline, "eval", "-l", REPO / "tests/thorn-setup.shen"]),
+        ("stock", stock, [baseline, "eval", "-l", REPO / "tests/anvil-setup.shen"]),
         ("specialized", root, [prover, "eval", *options]),
     ]
     for file, expected in [
-        ("thorn-search-stress.shen", ["203", "544553995", "138178613", "203"]),
-        ("thorn-horn-stress.shen", ["429736103"]),
+        ("anvil-search-stress.shen", ["203", "544553995", "138178613", "203"]),
+        ("anvil-horn-stress.shen", ["429736103"]),
     ]:
         print(file, flush=True)
         time_search(jobs, REPO / "tests/bench" / file, expected, clock, rounds)
@@ -671,7 +671,7 @@ def main():
         compiler = [prover, "script", REPO / "tests/compile.shen"]
         if args.cache:
             compiler += ["--cache"]
-        source_options = ["-e", "(thorn.memo.configure auto auto auto)"] if args.cache else []
+        source_options = ["-e", "(anvil.memo.configure auto auto auto)"] if args.cache else []
         proof = root / ("proof-1" if args.audit else "prf.txt")
         for text, message in [
             ("(thorn.defaults)", "expected a final sequence"),
@@ -733,7 +733,7 @@ def main():
             for cache in (False, True):
                 enabled = "true" if cache else "false"
                 macro = text.replace(goal, f"""(<-kb (cases true (steamroller)))
-                    (<-kb (let Hits (trap-error (value thorn.memo.hits) (/. E 0))
+                    (<-kb (let Hits (trap-error (value anvil.memo.hits) (/. E 0))
                             (if (= (> Hits 0) {enabled})
                                 (steamroller) (error "wrong standalone cache mode"))))""")
                 (root / "macro.shen").write_text(macro)
@@ -755,7 +755,7 @@ def main():
             source = problems / "Problems" / f"{name}.shen"
             source_bytes = source.read_bytes()
             jobs = {"stock": [args.baseline.resolve(), "eval", "-l",
-                              REPO / "tests/thorn-setup.shen", *(AUDIT if args.audit else []), "-l", source],
+                              REPO / "tests/anvil-setup.shen", *(AUDIT if args.audit else []), "-l", source],
                     "specialized_source": [prover, "eval", *source_options, "-l", source]}
             expected = [line for line in lines if line != "finished"]
             check = thorn_ok(expected)

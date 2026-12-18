@@ -1,12 +1,12 @@
 """Generate random THORN problems with prop and check that the optional prover agrees with stock.
 
 Each problem runs under stock THORN and the optional prover with caching off, automatic and
-aggressive ((thorn.memo.configure 0 true auto)). Output, inference counts, unproved goals and every
+aggressive ((anvil.memo.configure 0 true auto)). Output, inference counts, unproved goals and every
 proof must match. A failing problem is shrunk to a small one. Needs `make build/shen-process.so build/prover` for prop's
 driver to start the provers. Use --graph for a separate finite reachability oracle,
 or --replay FILE to check an individual generated problem.
 
-  python3 -B tests/bench/thorn_generate.py --trials 2500 --seed 1 [--memory]
+  python3 -B tests/bench/anvil_generate.py --trials 2500 --seed 1 [--memory]
 
 `--memory` also draws small Prolog memories (12 to 131 slots), so searches run near exhaustion.
 """
@@ -20,16 +20,16 @@ import subprocess
 import sys
 import tempfile
 
-from thorn_compile import AUDIT, REPO, same_proof
+from anvil_compile import AUDIT, REPO, same_proof
 
 TIMEOUT = int(os.environ.get("THORN_GENERATE_TIMEOUT", "10"))
 ENV = dict(os.environ, SHEN_JIT_MAX_HEAP=os.environ.get("SHEN_JIT_MAX_HEAP") or "1G")
 
 # Count cache hits, to report how many problems exercised the cache.
-HIT = """(define thorn.memo.hit
+HIT = """(define anvil.memo.hit
   N -> (do (set bench.hits (+ 1 (value bench.hits)))
-           (set thorn.memo.hits (+ 1 (value thorn.memo.hits)))
-           (set thorn.memo.saved (+ N (value thorn.memo.saved)))
+           (set anvil.memo.hits (+ 1 (value anvil.memo.hits)))
+           (set anvil.memo.saved (+ N (value anvil.memo.saved)))
            (set shen.*infs* (+ N (inferences))) false))"""
 REPORT = """(output "BENCH ~A~%" (value bench.hits))"""
 
@@ -39,8 +39,8 @@ def modes(bin):
     return {
         "stock": ([bin / "stock", "eval"], []),
         "default": (prover, ["-e", REPORT]),
-        "auto": ([*prover, "-e", "(thorn.memo.configure auto auto auto)"], ["-e", REPORT]),
-        "aggressive": ([*prover, "-e", "(thorn.memo.configure 0 true auto)"], ["-e", REPORT]),
+        "auto": ([*prover, "-e", "(anvil.memo.configure auto auto auto)"], ["-e", REPORT]),
+        "aggressive": ([*prover, "-e", "(anvil.memo.configure 0 true auto)"], ["-e", REPORT]),
     }
 
 
@@ -135,7 +135,7 @@ def build(args, bin):
     stock.mkdir(parents=True)
     for file in ("datatypes.shen", "THORN20.shen"):
         shutil.copyfile(args.kernel / "lib/thorn" / file, stock / file)
-    subprocess.run([args.baseline, "eval", "-l", REPO / "tests/thorn-setup.shen", *AUDIT,
+    subprocess.run([args.baseline, "eval", "-l", REPO / "tests/anvil-setup.shen", *AUDIT,
                     "-e", f'(shen-jit.save-executable "{(bin / "stock").as_posix()}" [])'],
                    cwd=stock, check=True, stdout=subprocess.DEVNULL, env=ENV, timeout=120)
     subprocess.run([args.prover, "eval", *AUDIT, "-e", "(set bench.hits 0)", "-e", HIT,
@@ -172,7 +172,7 @@ def main():
         except FileExistsError:
             parser.error("--keep requires a new directory")
     else:
-        out = Path(tempfile.mkdtemp(prefix="thorn-generate-")).resolve()
+        out = Path(tempfile.mkdtemp(prefix="anvil-generate-")).resolve()
     bin = out / "bin"
     args.prover = args.prover.resolve()
     args.baseline = args.baseline.resolve()
@@ -182,8 +182,8 @@ def main():
     env = dict(ENV, THORN_GENERATE_BIN=str(bin), THORN_GRAPH=str(int(args.graph)))
     memory, graph = str(args.memory).lower(), str(args.graph).lower()
     driver = [args.shen, "eval", "-m", "prop", "-m", "process/io",
-              "-l", Path(__file__).with_suffix(".shen"),
-              "-e", f'(thorn-gen.main "{out.as_posix()}" "{Path(__file__).as_posix()}" '
+              "-l", Path(__file__).with_name("anvil-generate.shen"),
+              "-e", f'(anvil-gen.main "{out.as_posix()}" "{Path(__file__).as_posix()}" '
                     f'{args.seed} {args.trials} {memory} {graph})']
     p = subprocess.Popen(driver, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, env=env, start_new_session=True)

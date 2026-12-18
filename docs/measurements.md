@@ -12,10 +12,10 @@ The second opts into automatic failure caching.
 
 ```sh
 make bench
-python3 -B tests/bench/thorn_compile.py --cpu --rounds 4 --cache
+python3 -B tests/bench/anvil_compile.py --cpu --rounds 4 --cache
 ```
 
-The [driver](../tests/bench/thorn_compile.py) reads the problems from
+The [driver](../tests/bench/anvil_compile.py) reads the problems from
 `.deps/kernel/lib/thorn/Problems/`. It checks inference counts, unproved
 goals and the final proof of each problem while timing it. Run
 `make test-image` for the separate audit that retains **every** proof.
@@ -105,15 +105,15 @@ meaning closed 119.48 858660 383.85 2097.51 394.62 285.89
 
 ## Looking for counterexamples
 
-The bounded [property suite](../tests/bench/thorn_properties.py) runs
+The bounded [property suite](../tests/bench/anvil_properties.py) runs
 in CI. For longer investigations the same generator accepts a seed
 and a trial count. The following are independent runs.
 
 ```sh
 make build/prover build/shen-process.so
-python3 -B tests/bench/thorn_generate.py --seed 1 --trials 2500
-python3 -B tests/bench/thorn_generate.py --seed 1 --trials 1500 --memory
-python3 -B tests/bench/thorn_generate.py --seed 42 --trials 100 --graph
+python3 -B tests/bench/anvil_generate.py --seed 1 --trials 2500
+python3 -B tests/bench/anvil_generate.py --seed 1 --trials 1500 --memory
+python3 -B tests/bench/anvil_generate.py --seed 42 --trials 100 --graph
 ```
 
 The first run generates facts, Horn rules and first-order formulas.
@@ -133,6 +133,6 @@ a predicate behind. Graph tests require every query to finish.
 The driver prints its output directory. Use `--keep DIR` to choose a
 new one. On a failure the generator tries simpler choices and saves
 the reduced problem as `shrunk.shen`. Replay that file with
-`python3 -B tests/bench/thorn_generate.py --replay DIR/shrunk.shen`.
+`python3 -B tests/bench/anvil_generate.py --replay DIR/shrunk.shen`.
 These files are executable Shen source. Review any example you receive
 before running it.

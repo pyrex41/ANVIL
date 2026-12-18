@@ -8,7 +8,7 @@ from independent import REPO
 
 
 def run(*args, expected=0):
-    cmd = [sys.executable, "-B", REPO / "tests/bench/thorn_generate.py", *sys.argv[1:], *args]
+    cmd = [sys.executable, "-B", REPO / "tests/bench/anvil_generate.py", *sys.argv[1:], *args]
     result = subprocess.run(cmd, cwd=REPO, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=180)
     if result.returncode != expected:

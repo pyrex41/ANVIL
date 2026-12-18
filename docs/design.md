@@ -1,4 +1,4 @@
-# How shen-thorn works
+# How ANVIL works
 
 For a worked example, start with [Schubert’s Steamroller](usage.md#reading-the-proof).
 This page follows the implementation from building the database to
@@ -16,11 +16,11 @@ charge the original logical inferences for work they skip. Unrecognised
 forms retain their ordinary expansion. A second database uses the original
 compiler and disables reuse.
 
-The search compiler in `tools/thorn-memo.shen` examines the signed
+The search compiler in `tools/anvil-memo.shen` examines the signed
 clauses as the kernel groups them. If every body is empty and rewriting
 is off, the general predicate compiler shares the prefix and leaves the
 clause tail alone. There are no child calls to prune. The standalone
-builder in `tools/thorn-program.shen` handles query extraction, dispatch
+builder in `tools/anvil-program.shen` handles query extraction, dispatch
 in closed programs and saving the executable. Both are loaded once when
 building the prover.
 
@@ -170,3 +170,30 @@ saving. A closed build declares only database predicates with a function
 binding as dispatch targets for the prover. This omits names left over
 from discarded tautologies. This declaration does not cover arbitrary calls
 inside a user-defined theorem constructor.
+
+## ANVIL equational, verification, supercompilation & planning layers
+
+Built on top of the specialized THORN image (`build/prover`), ANVIL loads six
+additional modules alongside Shen/JIT’s native `prop` and `egraph` libraries:
+
+- **`tools/anvil-maude.shen` & `tools/anvil-complete.shen`**: Maude-style
+  `(B, E, R)` equational engine with AC/associative/commutative canonicalization,
+  admissible Knuth-Bendix Ordering (KBO), bounded critical-pair completion,
+  equational implication proving, and `prop`-backed counterexample shrinking
+  (`anvil.fuzz-law`).
+- **`tools/anvil-verify.shen`**: Extracts defining equations from total
+  `defverified` Shen functions, discharges laws via equational normalization,
+  bounded native `egraph` equality saturation (`anvil.try-egraph-eq`),
+  structural list induction, or THORN fallback, and registers proved equations
+  both as oriented rewrite rules and as safe bidirectional `egraph.rule` entries.
+- **`tools/anvil-futamura.shen`**: Positive KLambda supercompiler with
+  equality propagation across branches, homeomorphic embedding whistle,
+  most-specific generalization (MSG), recursive call folding, and a native
+  `egraph` pass (`anvil.egraph-optimize`) that saturates pure KLambda
+  subexpressions and extracts minimum-cost ASTs (`anvil.kl-cost`) before
+  re-folding and `shen-jit.save-closed`.
+- **`tools/anvil-plan.shen` & `tools/anvil-planner.shen`**: Incremental
+  lemma-chaining and Peano induction driver (`plan.begin`, `plan.lemma`,
+  `plan.induct-nat`) plus an automated e-graph congruence and disjunctive
+  case-splitting planner (`anvil.auto-prove-cases`) that prunes dead branches
+  by backward DAG reachability before certifying each surviving lemma in THORN.

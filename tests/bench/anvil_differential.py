@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from thorn_compile import AUDIT, REPO, same_proof
+from anvil_compile import AUDIT, REPO, same_proof
 
 
 def problem(seed):
@@ -90,8 +90,8 @@ def check(seed, stock, prover):
         for mode in ("stock", "default", "auto auto 0", "auto auto auto", "0 true auto"):
             cmd = [stock if mode == "stock" else prover, "eval", *AUDIT]
             if mode not in ("stock", "default"):
-                cmd += ["-e", f"(thorn.memo.configure {mode})"]
-            cmd += ["-e", source, "-e", "(trap-error (value thorn.memo.hits) (/. E 0))"]
+                cmd += ["-e", f"(anvil.memo.configure {mode})"]
+            cmd += ["-e", source, "-e", "(trap-error (value anvil.memo.hits) (/. E 0))"]
             context = f"seed {seed}, {mode}: {source}"
             try:
                 out = subprocess.check_output(cmd, cwd=tmp, text=True, timeout=8)
@@ -128,7 +128,7 @@ def main():
         stock = Path(tmp) / ("stock" + args.baseline.suffix)
         for file in ("datatypes.shen", "THORN20.shen"):
             shutil.copyfile(args.kernel / "lib/thorn" / file, stock.parent / file)
-        subprocess.run([args.baseline.resolve(), "eval", "-l", REPO / "tests/thorn-setup.shen",
+        subprocess.run([args.baseline.resolve(), "eval", "-l", REPO / "tests/anvil-setup.shen",
                         "-e", f'(shen-jit.save-executable "{stock.name}" [])'], cwd=tmp,
                        check=True, timeout=60, stdout=subprocess.DEVNULL)
         totals = [0] * 5

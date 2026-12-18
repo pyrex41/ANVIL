@@ -25,9 +25,9 @@ def verify(output, count=118):
     return proof
 
 
-with tempfile.TemporaryDirectory(prefix="thorn cli ") as tmp:
+with tempfile.TemporaryDirectory(prefix="anvil cli ") as tmp:
     work = Path(tmp)
-    cli = shutil.copy(ROOT / "build/shen-thorn", work)
+    cli = shutil.copy(ROOT / "build/anvil", work)
     problem = work / "chain example.shen"
     shutil.copy(ROOT / "examples/chain.shen", problem)
     original = problem.read_bytes()

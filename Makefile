@@ -1,43 +1,53 @@
 PYTHON ?= python3
 THORN := .deps/kernel/lib/thorn
 STLIB := .deps/jit/shen-jit-stlib
-BENCH := $(PYTHON) -B tests/bench/thorn_compile.py
+EGRAPH := .deps/jit/lib/egraph.shen
+BENCH := $(PYTHON) -B tests/bench/anvil_compile.py
+ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen
 
-.PHONY: all deps test test-cli test-image test-properties bench clean
-all: build/shen-thorn
+.PHONY: all deps test test-cli test-anvil test-image test-properties bench clean
+all: build/anvil
 
 deps: .deps/ready
 .deps/ready: tools/deps.sh
 	sh tools/deps.sh
 	touch $@
 
-build/prover: .deps/ready tests/thorn-setup.shen tools/thorn-memo.shen tools/thorn-program.shen tools/cli.shen
+build/prover: .deps/ready tests/anvil-setup.shen tools/anvil-memo.shen tools/anvil-program.shen $(ANVIL_TOOLS) tools/cli.shen
 	mkdir -p build
-	cd "$(THORN)" && "$(abspath $(STLIB))" eval -l "$(abspath tests/thorn-setup.shen)" \
-	  -l "$(abspath tools/thorn-memo.shen)" -l "$(abspath tools/thorn-program.shen)" \
-	  -l "$(abspath tools/cli.shen)" -e '(thorn.memo.enable)' -e '(shen-jit.save-executable "$(abspath $@).tmp" [])' >/dev/null
+	cd "$(THORN)" && "$(abspath $(STLIB))" eval -m prop -m numbers \
+	  -e '(let Saved (external shen) _ (put shen shen.external-symbols (remove find Saved) (value *property-vector*)) _ (load "$(abspath $(EGRAPH))") (put shen shen.external-symbols Saved (value *property-vector*)))' \
+	  -l "$(abspath tests/anvil-setup.shen)" \
+	  -l "$(abspath tools/anvil-memo.shen)" -l "$(abspath tools/anvil-program.shen)" \
+	  -l "$(abspath tools/anvil-maude.shen)" -l "$(abspath tools/anvil-complete.shen)" \
+	  -l "$(abspath tools/anvil-futamura.shen)" -l "$(abspath tools/anvil-verify.shen)" \
+	  -l "$(abspath tools/anvil-plan.shen)" -l "$(abspath tools/anvil-planner.shen)" \
+	  -l "$(abspath tools/cli.shen)" -e '(anvil.memo.enable)' -e '(shen-jit.save-executable "$(abspath $@).tmp" [])' >/dev/null
 	mv "$@.tmp" "$@"
 
-build/shen-thorn: build/prover
-	$< eval -e '(shen-jit.save-executable "$@.tmp" thorn.cli.main)' >/dev/null
+build/anvil: build/prover
+	$< eval -e '(shen-jit.save-executable "$@.tmp" anvil.cli.main)' >/dev/null
 	mv "$@.tmp" "$@"
 
 build/shen-process.so: .deps/ready
 	mkdir -p build
 	sh .deps/jit/lib/build-process.sh $@
 
-test: test-cli test-image test-properties
-test-cli: build/shen-thorn
+test: test-cli test-anvil test-image test-properties
+test-cli: build/anvil
 	$(PYTHON) -B tests/cli.py
+
+test-anvil: build/anvil
+	$(PYTHON) -B tests/anvil.py
 
 test-image: build/prover
 	$(BENCH) --rounds 1
 	$(BENCH) --audit
 	$(BENCH) --audit --cache
-	$(PYTHON) -B tests/bench/thorn_differential.py --count 100 --jobs 2
+	$(PYTHON) -B tests/bench/anvil_differential.py --count 100 --jobs 2
 
 test-properties: build/prover build/shen-process.so
-	$(PYTHON) -B tests/bench/thorn_properties.py
+	$(PYTHON) -B tests/bench/anvil_properties.py
 
 bench: build/prover
 	$(BENCH) --cpu --rounds 4
