@@ -155,22 +155,41 @@
           false
           (do (set anvil.*rules* [Rule | Old]) true))))
 
+(set anvil.*kbc-converged* false)
+(set anvil.*kbc-dropped* false)
+
 (define anvil.admit-cps
   [] _ _ Added -> Added
-  _ _ MaxRules Added -> Added where (>= (length (value anvil.*rules*)) MaxRules)
+  _ _ MaxRules Added ->
+    (do (set anvil.*kbc-dropped* true) Added)
+    where (>= (length (value anvil.*rules*)) MaxRules)
   [[A B Vars] | Rest] MaxSize MaxRules Added ->
     (let NA (anvil.normalize A [])
          NB (anvil.normalize B [])
       (cases (= NA NB) (anvil.admit-cps Rest MaxSize MaxRules Added)
              (> (max (anvil.term-size NA) (anvil.term-size NB)) MaxSize)
-             (anvil.admit-cps Rest MaxSize MaxRules Added)
+             (do (set anvil.*kbc-dropped* true)
+                 (anvil.admit-cps Rest MaxSize MaxRules Added))
              (anvil.kbo> NA NB Vars)
              (anvil.admit-cps Rest MaxSize MaxRules
                (if (anvil.admit-rule NA NB Vars) (+ Added 1) Added))
              (anvil.kbo> NB NA Vars)
              (anvil.admit-cps Rest MaxSize MaxRules
                (if (anvil.admit-rule NB NA Vars) (+ Added 1) Added))
-             true (anvil.admit-cps Rest MaxSize MaxRules Added))))
+             true
+             (do (set anvil.*kbc-dropped* true)
+                 (anvil.admit-cps Rest MaxSize MaxRules Added)))))
+
+(define anvil.with-rules
+  Thunk ->
+    (let SavedRules (value anvil.*rules*)
+         SavedEgraph (value anvil.*egraph-rules*)
+         Res (trap-error [ok (thaw Thunk)] (/. E [err (error-to-string E)]))
+         _ (set anvil.*rules* SavedRules)
+         _ (set anvil.*egraph-rules* SavedEgraph)
+      (if (= (hd Res) ok)
+          (hd (tl Res))
+          (simple-error (hd (tl Res))))))
 
 \\ Interreduce: normalize every RHS and drop rules whose LHS reduces to RHS under the rest.
 (define anvil.interreduce-rules
@@ -180,11 +199,11 @@
          LHS (hd Rule)
          RHS (hd (tl Rule))
          Vars (hd (tl (tl Rule)))
-         Saved (value anvil.*rules*)
-         _ (set anvil.*rules* Others)
-         NL (anvil.normalize LHS [])
-         NR (anvil.normalize RHS [])
-         _ (set anvil.*rules* Saved)
+         NormPair (anvil.with-rules
+                    (freeze (do (set anvil.*rules* Others)
+                                [(anvil.normalize LHS []) (anvil.normalize RHS [])])))
+         NL (hd NormPair)
+         NR (hd (tl NormPair))
       (cases (= NL NR)
              (anvil.interreduce-rules Rest Others Acc)
              (= NL LHS)
@@ -200,12 +219,14 @@
              (anvil.interreduce-rules Rest All (adjoin Rule Acc)))))
 
 (define anvil.complete-loop
-  0 _ _ -> (value anvil.*rules*)
+  0 _ _ -> (do (set anvil.*kbc-converged* false) (value anvil.*rules*))
   Rounds MaxSize MaxRules ->
-    (let CPs (anvil.all-critical-pairs (value anvil.*rules*))
+    (let _ (set anvil.*kbc-dropped* false)
+         CPs (anvil.all-critical-pairs (value anvil.*rules*))
          Added (anvil.admit-cps CPs MaxSize MaxRules 0)
       (if (= Added 0)
-          (value anvil.*rules*)
+          (do (set anvil.*kbc-converged* (not (value anvil.*kbc-dropped*)))
+              (value anvil.*rules*))
           (do (set anvil.*rules* (anvil.interreduce-rules (value anvil.*rules*) (value anvil.*rules*) []))
               (anvil.complete-loop (- Rounds 1) MaxSize MaxRules)))))
 
@@ -216,7 +237,9 @@
 \\ Entry point: auto-configure KBO if unconfigured, ingest axioms, and run bounded completion.
 (define anvil.complete-theory
   Axioms ->
-    (do (anvil.auto-kbo Axioms)
+    (do (set anvil.*kbc-converged* false)
+        (set anvil.*kbc-dropped* false)
+        (anvil.auto-kbo Axioms)
         (anvil.ingest-axioms Axioms)
         (set anvil.*rules* (anvil.canon-all-rules (value anvil.*rules*)))
         (anvil.complete-loop 6 12 48)))
@@ -241,13 +264,11 @@
 
 (define anvil.prove-equational-hyp
   A B Goal ->
-    (let Saved (value anvil.*rules*)
-         _ (anvil.try-orient A B [])
-         _ (set anvil.*rules* (anvil.canon-all-rules (value anvil.*rules*)))
-         _ (anvil.complete-loop 4 12 64)
-         Verdict (anvil.prove-equational Goal)
-         _ (set anvil.*rules* Saved)
-      Verdict))
+    (anvil.with-rules
+      (freeze (do (anvil.try-orient A B [])
+                  (set anvil.*rules* (anvil.canon-all-rules (value anvil.*rules*)))
+                  (anvil.complete-loop 4 12 64)
+                  (anvil.prove-equational Goal)))))
 
 \\ --- 4. Fast Counterexample Pre-Flight via Shen/JIT `-m prop` ---
 
@@ -303,4 +324,4 @@
       (if (prop.failed? Report)
           (error "[ANVIL] Falsified ~A before proof search!~%~A~%Shrunk counterexample: ~S"
                  Name (prop.format Report) (prop.shrunk Report))
-          true)))
+          (do (anvil.manifest.record-fuzz Name Seed Trials) true))))

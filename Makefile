@@ -6,7 +6,7 @@ STLIB := $(JIT_DIR)/shen-jit-stlib
 EGRAPH := $(JIT_DIR)/lib/egraph.shen
 DEPS_STAMP := $(if $(filter .deps/jit,$(JIT_DIR)),.deps/ready,)
 BENCH := $(PYTHON) -B tests/bench/anvil_compile.py
-ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen
+ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-manifest.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen
 
 .PHONY: all deps test test-cli test-anvil test-image test-properties bench clean
 all: build/anvil
@@ -23,6 +23,7 @@ build/prover: $(DEPS_STAMP) tests/anvil-setup.shen tools/anvil-memo.shen tools/a
 	  -l "$(abspath tests/anvil-setup.shen)" \
 	  -l "$(abspath tools/anvil-memo.shen)" -l "$(abspath tools/anvil-program.shen)" \
 	  -l "$(abspath tools/anvil-maude.shen)" -l "$(abspath tools/anvil-complete.shen)" \
+	  -l "$(abspath tools/anvil-manifest.shen)" \
 	  -l "$(abspath tools/anvil-futamura.shen)" -l "$(abspath tools/anvil-verify.shen)" \
 	  -l "$(abspath tools/anvil-plan.shen)" -l "$(abspath tools/anvil-planner.shen)" \
 	  -l "$(abspath tools/cli.shen)" -e '(anvil.memo.enable)' -e '(shen-jit.save-executable "$(abspath $@).tmp" [])' >/dev/null

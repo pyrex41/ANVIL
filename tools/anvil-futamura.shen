@@ -116,25 +116,40 @@
 (define anvil.dyn-var?
   X DynVars -> (and (symbol? X) (element? X DynVars)))
 
+(define anvil.sum-sizes
+  [] Acc -> Acc
+  [[Sz | _] | Rest] Acc -> (anvil.sum-sizes Rest (+ Sz Acc)))
+
+(define anvil.annotate-size
+  [F | Args] ->
+    (let SArgs (map (fn anvil.annotate-size) Args)
+      [(+ 1 (anvil.sum-sizes SArgs 0)) | [F | SArgs]])
+  Atom -> [1 | Atom])
+
 (define anvil.embed?
-  S T DynVars -> true where (and (anvil.dyn-var? S DynVars) (anvil.dyn-var? T DynVars))
-  S T _ -> true where (and (number? S) (number? T))
-  S S _ -> true where (not (cons? S))
-  S [F | TArgs] DynVars ->
-    (or (anvil.some? (/. Ti (anvil.embed? S Ti DynVars)) TArgs)
-        (anvil.embed-couple? S [F | TArgs] DynVars))
+  S T DynVars ->
+    (anvil.embed-sized? (anvil.annotate-size S) (anvil.annotate-size T) DynVars))
+
+(define anvil.embed-sized?
+  [SzS | _] [SzT | _] _ -> false where (> SzS SzT)
+  [_ | S] [_ | T] DynVars -> true where (and (anvil.dyn-var? S DynVars) (anvil.dyn-var? T DynVars))
+  [_ | S] [_ | T] _ -> true where (and (number? S) (number? T))
+  [_ | S] [_ | S] _ -> true where (not (cons? S))
+  SNode [_ | [F | TArgs]] DynVars ->
+    (or (anvil.embed-couple-sized? SNode [F | TArgs] DynVars)
+        (anvil.some? (/. Ti (anvil.embed-sized? SNode Ti DynVars)) TArgs))
   _ _ _ -> false)
 
-(define anvil.embed-couple?
-  [F | SArgs] [F | TArgs] DynVars ->
+(define anvil.embed-couple-sized?
+  [_ | [F | SArgs]] [F | TArgs] DynVars ->
     (and (= (length SArgs) (length TArgs))
-         (anvil.embed-all? SArgs TArgs DynVars))
+         (anvil.embed-all-sized? SArgs TArgs DynVars))
   _ _ _ -> false)
 
-(define anvil.embed-all?
+(define anvil.embed-all-sized?
   [] [] _ -> true
   [S | Ss] [T | Ts] DynVars ->
-    (and (anvil.embed? S T DynVars) (anvil.embed-all? Ss Ts DynVars))
+    (and (anvil.embed-sized? S T DynVars) (anvil.embed-all-sized? Ss Ts DynVars))
   _ _ _ -> false)
 
 \\ --- 3. Instance / Renaming Check, Whistle & MSG Generalization ---
@@ -176,16 +191,35 @@
          R2 (anvil.msg-list Ss Ts (hd (tl R1)))
       [[(hd R1) | (hd R2)] (hd (tl R2))]))
 
-\\ Safe capture-avoiding substitution in KLambda ASTs (respects let/lambda shadowing).
+\\ True capture-avoiding substitution in KLambda ASTs (alpha-renames binders on capture).
+(define anvil.free-sym?
+  _ [protect _] -> false
+  X [lambda V Body] -> (if (= V X) false (anvil.free-sym? X Body))
+  X [let V Val Body] ->
+    (or (anvil.free-sym? X Val)
+        (if (= V X) false (anvil.free-sym? X Body)))
+  X [H | T] -> (or (anvil.free-sym? X H) (anvil.free-sym? X T))
+  X Y -> (= X Y))
+
 (define anvil.kl-subst
   Val X Y -> Val where (= X Y)
   _ _ Y -> Y where (not (cons? Y))
   _ _ [protect E] -> [protect E]
   Val X [lambda V Body] ->
-    (if (= V X) [lambda V Body] [lambda V (anvil.kl-subst Val X Body)])
+    (cases (= V X) [lambda V Body]
+           (anvil.free-sym? V Val)
+           (let Fresh (gensym (protect a))
+                Renamed (anvil.kl-subst Fresh V Body)
+             [lambda Fresh (anvil.kl-subst Val X Renamed)])
+           true [lambda V (anvil.kl-subst Val X Body)])
   Val X [let V Bind Body] ->
-    [let V (anvil.kl-subst Val X Bind)
-           (if (= V X) Body (anvil.kl-subst Val X Body))]
+    (let NewBind (anvil.kl-subst Val X Bind)
+      (cases (= V X) [let V NewBind Body]
+             (anvil.free-sym? V Val)
+             (let Fresh (gensym (protect a))
+                  Renamed (anvil.kl-subst Fresh V Body)
+               [let Fresh NewBind (anvil.kl-subst Val X Renamed)])
+             true [let V NewBind (anvil.kl-subst Val X Body)]))
   Val X [H | T] -> [(anvil.kl-subst Val X H) | (anvil.kl-subst Val X T)])
 
 (define anvil.bind-params
@@ -211,65 +245,70 @@
   _ [protect X] _ _ _ -> [protect X]
 
   Fuel [and A B] Env Stack DynVars ->
-    (let DA (anvil.sc (- Fuel 1) A Env Stack DynVars)
+    (let DA (anvil.sc Fuel A Env Stack DynVars)
       (cases (= DA false) false
-             (= DA true) (anvil.sc (- Fuel 1) B Env Stack DynVars)
+             (= DA true) (anvil.sc Fuel B Env Stack DynVars)
              true
-             (let DB (anvil.sc (- Fuel 1) B (anvil.propagate-eq DA Env DynVars) Stack DynVars)
-               (cases (= DB false) false
+             (let DB (anvil.sc Fuel B (anvil.propagate-eq DA Env DynVars) Stack DynVars)
+               (cases (and (= DB false) (anvil.pure-expr? DA)) false
                       (= DB true) DA
                       true [and DA DB]))))
 
   Fuel [or A B] Env Stack DynVars ->
-    (let DA (anvil.sc (- Fuel 1) A Env Stack DynVars)
+    (let DA (anvil.sc Fuel A Env Stack DynVars)
       (cases (= DA true) true
-             (= DA false) (anvil.sc (- Fuel 1) B Env Stack DynVars)
+             (= DA false) (anvil.sc Fuel B Env Stack DynVars)
              true
-             (let DB (anvil.sc (- Fuel 1) B Env Stack DynVars)
-               (cases (= DB true) true
+             (let DB (anvil.sc Fuel B Env Stack DynVars)
+               (cases (and (= DB true) (anvil.pure-expr? DA)) true
                       (= DB false) DA
                       true [or DA DB]))))
 
   Fuel [if Cond Then Else] Env Stack DynVars ->
-    (let DCond (anvil.sc (- Fuel 1) Cond Env Stack DynVars)
-      (cases (= DCond true)  (anvil.sc (- Fuel 1) Then Env Stack DynVars)
-             (= DCond false) (anvil.sc (- Fuel 1) Else Env Stack DynVars)
+    (let DCond (anvil.sc Fuel Cond Env Stack DynVars)
+      (cases (= DCond true)  (anvil.sc Fuel Then Env Stack DynVars)
+             (= DCond false) (anvil.sc Fuel Else Env Stack DynVars)
              true
              (let PosEnv (anvil.propagate-eq DCond Env DynVars)
-                  DThen  (anvil.sc (- Fuel 1) Then PosEnv Stack DynVars)
-                  DElse  (anvil.sc (- Fuel 1) Else Env Stack DynVars)
-               (if (= DThen DElse) DThen [if DCond DThen DElse]))))
+                  DThen  (anvil.sc Fuel Then PosEnv Stack DynVars)
+                  DElse  (anvil.sc Fuel Else Env Stack DynVars)
+               (if (and (= DThen DElse) (anvil.pure-expr? DCond))
+                   DThen
+                   [if DCond DThen DElse]))))
 
   Fuel [cond | Clauses] Env Stack DynVars ->
-    (anvil.sc-cond (- Fuel 1) Clauses Env Stack DynVars)
+    (anvil.sc-cond Fuel Clauses Env Stack DynVars)
 
   Fuel [let X Val Body] Env Stack DynVars ->
-    (let DVal (anvil.sc (- Fuel 1) Val Env Stack DynVars)
+    (let DVal (anvil.sc Fuel Val Env Stack DynVars)
          InnerDyn (adjoin X DynVars)
-      (if (anvil.pure-term? DVal DynVars)
-          (anvil.sc (- Fuel 1) (anvil.kl-subst DVal X Body) Env Stack DynVars)
-          (let DBody (anvil.sc (- Fuel 1) Body Env Stack InnerDyn)
+      (if (and (anvil.pure-term? DVal DynVars)
+               (or (not (cons? DVal))
+                   (= (hd DVal) protect)
+                   (<= (occurrences X Body) 1)))
+          (anvil.sc Fuel (anvil.kl-subst DVal X Body) Env Stack DynVars)
+          (let DBody (anvil.sc Fuel Body Env Stack InnerDyn)
             (if (= DBody X) DVal [let X DVal DBody]))))
 
   Fuel [lambda X Body] Env Stack DynVars ->
-    [lambda X (anvil.sc (- Fuel 1) Body (remove (assoc X Env) Env) Stack (adjoin X DynVars))]
+    [lambda X (anvil.sc Fuel Body (remove (assoc X Env) Env) Stack (adjoin X DynVars))]
 
   Fuel [freeze Body] Env Stack DynVars ->
-    [freeze (anvil.sc (- Fuel 1) Body Env Stack DynVars)]
+    [freeze (anvil.sc Fuel Body Env Stack DynVars)]
 
   Fuel [do A B] Env Stack DynVars ->
-    [do (anvil.sc (- Fuel 1) A Env Stack DynVars)
-        (anvil.sc (- Fuel 1) B Env Stack DynVars)]
+    [do (anvil.sc Fuel A Env Stack DynVars)
+        (anvil.sc Fuel B Env Stack DynVars)]
 
   Fuel [Op | Args] Env Stack DynVars ->
-    (let DArgs (map (/. A (anvil.sc (- Fuel 1) A Env Stack DynVars)) Args)
+    (let DArgs (map (/. A (anvil.sc Fuel A Env Stack DynVars)) Args)
          Folded (anvil.eval-pure [Op | DArgs] DynVars)
          Rewritten (if (cons? Folded)
                        (anvil.rewrite-root Folded (value anvil.*rules*))
                        Folded)
       (if (not (= Rewritten Folded))
           (anvil.sc (- Fuel 1) Rewritten Env Stack DynVars)
-          (anvil.sc-call (- Fuel 1) Rewritten Env Stack DynVars)))
+          (anvil.sc-call Fuel Rewritten Env Stack DynVars)))
 
   _ X _ _ _ -> X)
 
@@ -366,15 +405,20 @@
                      true 12)
       (+ Base (anvil.kl-sum-costs Costs 0))))
 
-(define anvil.egraph-impure-op?
-  Op -> (element? Op [if let lambda cond and or trap-error do freeze thaw protect
-                      set output pr error simple-error defun load write-to-file open close]))
+(define anvil.pure-op?
+  Op -> (or (element? Op [+ - * = < > <= >= not cons cons? empty?
+                          number? string? symbol? boolean? append])
+            (element? Op (value anvil.*verified-fns*))))
 
-(define anvil.egraph-pure-expr?
+(define anvil.pure-expr?
+  [protect _] -> true
   X -> true where (not (cons? X))
   [Op | Args] -> (and (symbol? Op)
-                      (not (anvil.egraph-impure-op? Op))
-                      (every? (fn anvil.egraph-pure-expr?) Args)))
+                      (anvil.pure-op? Op)
+                      (every? (fn anvil.pure-expr?) Args)))
+
+(define anvil.egraph-pure-expr?
+  Expr -> (anvil.pure-expr? Expr))
 
 (define anvil.egraph-pass
   [protect X] _ -> [protect X]
@@ -424,7 +468,9 @@
                      (anvil.sc (value anvil.*sc-fuel*) Opt2 [] [] Params))
          ResDefs (map (fn anvil.optimize-residual) (reverse (value anvil.*residual-defs*)))
          _ (map (fn anvil.install-kl) ResDefs)
-         _ (if (not (= OptBody Body))
+         Changed (not (= OptBody Body))
+         _ (anvil.manifest.record-sc F (length ResDefs) Changed)
+         _ (if Changed
                (do (anvil.install-kl [defun F Params OptBody])
                    (output "[ANVIL] Supercompiled ~A (~A residual helpers)~%"
                            F (length ResDefs)))
@@ -434,3 +480,87 @@
 
 (define anvil.supercompile-fn
   F -> (anvil.supercompile-defun (trap-error (ps F) (/. E []))))
+
+\\ --- 6. Bottom-Up Call-Graph Target Auto-Discovery ---
+
+(define anvil.prefix-at?
+  Prefix Str I Len -> true where (= I Len)
+  Prefix Str I Len ->
+    (and (= (shen-jit.u8 Prefix I) (shen-jit.u8 Str I))
+         (anvil.prefix-at? Prefix Str (+ I 1) Len)))
+
+(define anvil.has-prefix?
+  Prefix Str ->
+    (let PLen (shen-jit.bytes-length Prefix)
+      (and (>= (shen-jit.bytes-length Str) PLen)
+           (anvil.prefix-at? Prefix Str 0 PLen))))
+
+(define anvil.system-prefix?
+  Name -> (or (anvil.has-prefix? "shen." Name)
+              (anvil.has-prefix? "shen-jit." Name)
+              (anvil.has-prefix? "thorn." Name)
+              (anvil.has-prefix? "anvil." Name)
+              (anvil.has-prefix? "plan." Name)
+              (anvil.has-prefix? "egraph." Name)
+              (anvil.has-prefix? "prop." Name)))
+
+(define anvil.user-defun?
+  F -> (and (symbol? F)
+            (not (anvil.kl-reserved? F))
+            (not (element? F (external shen)))
+            (not (anvil.system-prefix? (str F)))
+            (let KL (trap-error (ps F) (/. E []))
+              (and (cons? KL) (= (hd KL) defun)))))
+
+(define anvil.kl-callees
+  [protect _] _ Acc -> Acc
+  [fn F] Bound Acc ->
+    (if (and (symbol? F) (not (element? F Bound)) (anvil.user-defun? F))
+        (adjoin F Acc)
+        Acc)
+  [lambda X Body] Bound Acc -> (anvil.kl-callees Body [X | Bound] Acc)
+  [let X Val Body] Bound Acc ->
+    (anvil.kl-callees Body [X | Bound] (anvil.kl-callees Val Bound Acc))
+  [cond | Clauses] Bound Acc -> (anvil.kl-callees-cond Clauses Bound Acc)
+  [F | Args] Bound Acc ->
+    (let Acc1 (if (and (symbol? F) (not (element? F Bound)) (anvil.user-defun? F))
+                  (adjoin F Acc)
+                  Acc)
+      (anvil.kl-callees-list Args Bound Acc1))
+  _ _ Acc -> Acc)
+
+(define anvil.kl-callees-list
+  [] _ Acc -> Acc
+  [X | Xs] Bound Acc -> (anvil.kl-callees-list Xs Bound (anvil.kl-callees X Bound Acc)))
+
+(define anvil.kl-callees-cond
+  [] _ Acc -> Acc
+  [[Test Body] | Rest] Bound Acc ->
+    (anvil.kl-callees-cond Rest Bound
+      (anvil.kl-callees Body Bound (anvil.kl-callees Test Bound Acc)))
+  [_ | Rest] Bound Acc -> (anvil.kl-callees-cond Rest Bound Acc))
+
+(define anvil.discover-dfs-list
+  [] State -> State
+  [F | Fs] State ->
+    (anvil.discover-dfs-list Fs (anvil.discover-dfs F (hd State) (hd (tl State)))))
+
+(define anvil.discover-dfs
+  F Visited Order -> [Visited Order] where (element? F Visited)
+  F Visited Order ->
+    (let Visited1 [F | Visited]
+         KL (trap-error (ps F) (/. E []))
+      (if (and (cons? KL) (= (hd KL) defun))
+          (let Params (hd (tl (tl KL)))
+               Body (hd (tl (tl (tl KL))))
+               Callees (reverse (anvil.kl-callees Body Params []))
+               Res (anvil.discover-dfs-list Callees [Visited1 Order])
+            [(hd Res) (append (hd (tl Res)) [F])])
+          [Visited1 Order])))
+
+\\ Discover all user defuns reachable from Entry in bottom-up post-order (callees first),
+\\ excluding Entry itself so top-level runtime entrypoints are not folded into constants.
+(define anvil.discover-targets
+  Entry ->
+    (let Res (anvil.discover-dfs Entry [] [])
+      (remove Entry (hd (tl Res)))))

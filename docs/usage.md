@@ -13,7 +13,7 @@ and `aarch64-linux`:
 ```sh
 nix build                     # produces ./result/bin/anvil and licenses
 nix run . -- --help           # invokes ANVIL directly
-nix flake check               # runs build, tests/anvil.py, and tests/cli.py
+nix flake check               # runs build, test-anvil, test-cli, and test-differential-smoke
 nix develop                   # enters dev shell with make, python3, CC, JIT_DIR, KERNEL_DIR
 ```
 
@@ -25,24 +25,30 @@ the same pinned release archives into `.deps/`.
 ```text
 anvil prove [--cache] FILE
 anvil compile [--closed] [--cache] FILE -o EXECUTABLE
-anvil solve FILE
-anvil verify FILE
-anvil forge [--closed] [--print-kl] FILE -e ENTRY -o EXECUTABLE [FN ...]
+anvil solve [--cache] FILE
+anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE
+anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] FILE -e ENTRY -o EXECUTABLE [FN ...]
 ```
 
 `prove` and `compile` preserve stock THORN inference counts and proof traces.
 `solve` enables ANVIL’s Maude-style `(B, E, R)` KBO normalizer and bounded
 Knuth-Bendix completion ahead of THORN search (unlocking equational problems
-such as `groups.shen`).
-`verify` runs `defverified` rule extraction, `-m prop` counterexample fuzzing,
-and build-time equational, native `egraph`, inductive, and THORN verification
-(`anvil.verify-law`).
+such as `groups.shen`), and with `--cache` normalizes predicate arguments before
+failure-cache lookup on mixed equational + relational problems.
+`verify` runs `defdata`/`defdata-mutual` datatype registration, `defverified`
+exhaustiveness and rule extraction, `-m prop` counterexample fuzzing, and
+build-time equational, guarded, native `egraph`, inductive/mutual-inductive, and
+THORN verification (`anvil.verify-law`, `anvil.verify-mutual-laws`). Pass
+`--manifest FILE` to emit a JSON witness with source content digest and version
+metadata, or `anvil verify --check-manifest FILE` to re-check source integrity
+and re-verify the recorded source.
 `forge` runs verification at build time, supercompiles the listed functions
-(`FN ...`) using proved laws, bidirectional `egraph` saturation with
+(`FN ...`, or auto-discovered reachable user `defun`s in bottom-up call-graph
+order when omitted) using proved laws, bidirectional `egraph` saturation with
 cost-guided KLambda extraction, and 1st Futamura unfolding/folding, and saves
 a standalone native executable starting at `ENTRY` (`--closed` tree-shakes
 THORN and verification scaffolding out of the binary; `--print-kl` prints each
-specialized function’s residual KLambda).
+specialized function’s residual KLambda; `--profile` logs per-phase timings).
 
 Only use trusted files. Both commands run Shen code. In particular,
 `compile` runs the setup in your file, including `kb->`. It saves the
@@ -164,7 +170,10 @@ the inferences THORN would have made.
 `make test` compares answers, inference counts and individual proofs
 with stock THORN. It also generates small railway networks and checks
 the answers independently by following the tracks **forward** from
-the starting station. The tests need Python 3.9+ and a C compiler.
+the starting station. The tests need Python 3.9+ and a C compiler (for
+`build/shen-process.so` in `test-properties`, which runs in `make test` and
+GitHub Actions CI while `nix flake check` stays `stdenvNoCC` and runs a bounded
+`test-differential-smoke` check).
 
 The [design notes](design.md) explain when the compiler can take
 these shortcuts. We haven’t proved that they preserve THORN’s behaviour

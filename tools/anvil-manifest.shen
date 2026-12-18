@@ -1,0 +1,439 @@
+\\ tools/anvil-manifest.shen
+\\ Auditable JSON build witness manifests (with pure-Shen FIPS 180-4 SHA-256
+\\ content digests and claim verification) and per-phase forge profiling.
+
+(set anvil.*version* "0.3.0")
+(set anvil.*fuzz-log* [])
+(set anvil.*sc-log* [])
+(set anvil.*profile-log* [])
+(set anvil.*manifest-path* "")
+(set anvil.*profile-mode* false)
+
+(define anvil.manifest.reset
+  -> (do (set anvil.*fuzz-log* [])
+         (set anvil.*sc-log* [])
+         (set anvil.*profile-log* [])
+         ok))
+
+(define anvil.manifest.record-fuzz
+  Name Seed Trials ->
+    (set anvil.*fuzz-log* (append (value anvil.*fuzz-log*) [[Name Seed Trials]])))
+
+(define anvil.manifest.record-sc
+  Fn ResCount Changed ->
+    (set anvil.*sc-log* (append (value anvil.*sc-log*) [[Fn ResCount Changed]])))
+
+(define anvil.manifest.record-phase
+  Phase Ms ->
+    (set anvil.*profile-log* (append (value anvil.*profile-log*) [[Phase Ms]])))
+
+(define anvil.dq -> (n->string 34))
+(define anvil.bs -> (n->string 92))
+(define anvil.nl -> (n->string 10))
+
+\\ --- 1. Pure-Shen FIPS 180-4 SHA-256 ---
+
+(define anvil.make-pow2-vec
+  -> (let V (absvector 33)
+       (anvil.fill-pow2 V 0 1)))
+
+(define anvil.fill-pow2
+  V 33 _ -> V
+  V I Val -> (do (address-> V I Val) (anvil.fill-pow2 V (+ I 1) (* Val 2))))
+
+(set anvil.*pow2* (anvil.make-pow2-vec))
+
+(define anvil.pow2
+  N -> (<-address (value anvil.*pow2*) N))
+
+(define anvil.u32
+  X -> (shen-jit.remainder X 4294967296))
+
+(define anvil.u32-add
+  A B -> (shen-jit.remainder (+ A B) 4294967296))
+
+(define anvil.u32-not
+  X -> (- 4294967295 X))
+
+(define anvil.u32-shr
+  X N -> (shen-jit.quotient X (anvil.pow2 N)))
+
+(define anvil.u32-rotr
+  X N ->
+    (let P (anvil.pow2 N)
+      (+ (shen-jit.quotient X P)
+         (* (shen-jit.remainder X P) (anvil.pow2 (- 32 N))))))
+
+(define anvil.bit-and4
+  0 0 _ Acc -> Acc
+  A B Mult Acc ->
+    (let BA (shen-jit.remainder A 2)
+         BB (shen-jit.remainder B 2)
+         NextAcc (if (and (= BA 1) (= BB 1)) (+ Acc Mult) Acc)
+      (anvil.bit-and4 (shen-jit.quotient A 2) (shen-jit.quotient B 2) (* Mult 2) NextAcc)))
+
+(define anvil.bit-xor4
+  0 0 _ Acc -> Acc
+  A B Mult Acc ->
+    (let BA (shen-jit.remainder A 2)
+         BB (shen-jit.remainder B 2)
+         NextAcc (if (not (= BA BB)) (+ Acc Mult) Acc)
+      (anvil.bit-xor4 (shen-jit.quotient A 2) (shen-jit.quotient B 2) (* Mult 2) NextAcc)))
+
+(define anvil.make-nib-table
+  Op ->
+    (let V (absvector 256)
+      (anvil.fill-nib-table V Op 0)))
+
+(define anvil.fill-nib-table
+  V _ 256 -> V
+  V Op I ->
+    (let A (shen-jit.quotient I 16)
+         B (shen-jit.remainder I 16)
+         _ (address-> V I (Op A B 1 0))
+      (anvil.fill-nib-table V Op (+ I 1))))
+
+(set anvil.*and4* (anvil.make-nib-table (fn anvil.bit-and4)))
+(set anvil.*xor4* (anvil.make-nib-table (fn anvil.bit-xor4)))
+
+(define anvil.u32-binop-loop
+  0 0 _ _ Acc -> Acc
+  A B Tbl Mult Acc ->
+    (let NA (shen-jit.remainder A 16)
+         NB (shen-jit.remainder B 16)
+         R (<-address Tbl (+ (* NA 16) NB))
+      (anvil.u32-binop-loop (shen-jit.quotient A 16) (shen-jit.quotient B 16)
+                            Tbl (* Mult 16) (+ Acc (* R Mult)))))
+
+(define anvil.u32-and
+  A B -> (anvil.u32-binop-loop A B (value anvil.*and4*) 1 0))
+
+(define anvil.u32-xor
+  A B -> (anvil.u32-binop-loop A B (value anvil.*xor4*) 1 0))
+
+(define anvil.list->vec
+  Xs -> (let V (absvector (length Xs)) (anvil.fill-vec V Xs 0)))
+
+(define anvil.fill-vec
+  V [] _ -> V
+  V [X | Xs] I -> (do (address-> V I X) (anvil.fill-vec V Xs (+ I 1))))
+
+(set anvil.*sha256-k*
+  (anvil.list->vec
+    [1116352408 1899447441 3049323471 3921009573  961987163 1508970993 2453635748 2870763221
+     3624381080  310598401  607225278 1426881987 1925078388 2162078206 2614888103 3248222580
+     3835390401 4022224774  264347078  604807628  770255983 1249150122 1555081692 1996064986
+     2554220882 2821834349 2952996808 3210313671 3336571891 3584528711  113926993  338241895
+      666307205  773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037
+     2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909  275423344
+      430227734  506948616  659060556  883997877  958139571 1322822218 1537002063 1747873779
+     1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298]))
+
+(define anvil.sha256-pad-byte
+  Str Len Total I ->
+    (cases (< I Len) (shen-jit.u8 Str I)
+           (= I Len) 128
+           (>= I (- Total 8))
+           (let BitLen (* Len 8)
+                Shift (* 8 (- (- Total 1) I))
+             (if (>= Shift 32)
+                 (shen-jit.remainder
+                   (shen-jit.quotient (shen-jit.quotient BitLen 4294967296)
+                                      (anvil.pow2 (- Shift 32)))
+                   256)
+                 (shen-jit.remainder (shen-jit.quotient BitLen (anvil.pow2 Shift)) 256)))
+           true 0))
+
+(define anvil.sha256-fill-w0
+  _ _ _ _ W 16 -> W
+  Str Len Total Off W I ->
+    (let Base (+ Off (* I 4))
+         B0 (anvil.sha256-pad-byte Str Len Total Base)
+         B1 (anvil.sha256-pad-byte Str Len Total (+ Base 1))
+         B2 (anvil.sha256-pad-byte Str Len Total (+ Base 2))
+         B3 (anvil.sha256-pad-byte Str Len Total (+ Base 3))
+         Word (+ (* B0 16777216) (+ (* B1 65536) (+ (* B2 256) B3)))
+         _ (address-> W I Word)
+      (anvil.sha256-fill-w0 Str Len Total Off W (+ I 1))))
+
+(define anvil.sha256-expand-w
+  W 64 -> W
+  W I ->
+    (let W15 (<-address W (- I 15))
+         W2  (<-address W (- I 2))
+         S0 (anvil.u32-xor (anvil.u32-xor (anvil.u32-rotr W15 7) (anvil.u32-rotr W15 18))
+                           (anvil.u32-shr W15 3))
+         S1 (anvil.u32-xor (anvil.u32-xor (anvil.u32-rotr W2 17) (anvil.u32-rotr W2 19))
+                           (anvil.u32-shr W2 10))
+         Val (anvil.u32 (+ (<-address W (- I 16)) (+ S0 (+ (<-address W (- I 7)) S1))))
+         _ (address-> W I Val)
+      (anvil.sha256-expand-w W (+ I 1))))
+
+(define anvil.sha256-rounds
+  64 _ A B C D E F G H -> [A B C D E F G H]
+  I W A B C D E F G H ->
+    (let S1 (anvil.u32-xor (anvil.u32-xor (anvil.u32-rotr E 6) (anvil.u32-rotr E 11))
+                           (anvil.u32-rotr E 25))
+         Ch (anvil.u32-xor (anvil.u32-and E F) (anvil.u32-and (anvil.u32-not E) G))
+         T1 (anvil.u32 (+ H (+ S1 (+ Ch (+ (<-address (value anvil.*sha256-k*) I) (<-address W I))))))
+         S0 (anvil.u32-xor (anvil.u32-xor (anvil.u32-rotr A 2) (anvil.u32-rotr A 13))
+                           (anvil.u32-rotr A 22))
+         Maj (anvil.u32-xor (anvil.u32-xor (anvil.u32-and A B) (anvil.u32-and A C))
+                            (anvil.u32-and B C))
+         T2 (anvil.u32-add S0 Maj)
+      (anvil.sha256-rounds (+ I 1) W
+        (anvil.u32-add T1 T2) A B C (anvil.u32-add D T1) E F G)))
+
+(define anvil.sha256-blocks
+  _ _ Total Off State -> State where (>= Off Total)
+  Str Len Total Off [H0 H1 H2 H3 H4 H5 H6 H7] ->
+    (let W (anvil.sha256-expand-w
+             (anvil.sha256-fill-w0 Str Len Total Off (absvector 64) 0) 16)
+         Res (anvil.sha256-rounds 0 W H0 H1 H2 H3 H4 H5 H6 H7)
+         NewState [(anvil.u32-add H0 (nth 1 Res))
+                   (anvil.u32-add H1 (nth 2 Res))
+                   (anvil.u32-add H2 (nth 3 Res))
+                   (anvil.u32-add H3 (nth 4 Res))
+                   (anvil.u32-add H4 (nth 5 Res))
+                   (anvil.u32-add H5 (nth 6 Res))
+                   (anvil.u32-add H6 (nth 7 Res))
+                   (anvil.u32-add H7 (nth 8 Res))]
+      (anvil.sha256-blocks Str Len Total (+ Off 64) NewState)))
+
+(define anvil.hex-nibble
+  N -> (nth (+ N 1) ["0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "a" "b" "c" "d" "e" "f"]))
+
+(define anvil.hex8-loop
+  0 _ Acc -> Acc
+  K N Acc ->
+    (let Nib (shen-jit.remainder N 16)
+         Rest (shen-jit.quotient N 16)
+      (anvil.hex8-loop (- K 1) Rest (cn (anvil.hex-nibble Nib) Acc))))
+
+(define anvil.hex8
+  N -> (anvil.hex8-loop 8 N ""))
+
+(define anvil.hex-words
+  [] -> ""
+  [W | Ws] -> (cn (anvil.hex8 W) (anvil.hex-words Ws)))
+
+(define anvil.sha256-hex
+  Str ->
+    (let Len (shen-jit.bytes-length Str)
+         Rem (shen-jit.remainder (+ Len 9) 64)
+         Total (if (= Rem 0) (+ Len 9) (+ (+ Len 9) (- 64 Rem)))
+         Init [1779033703 3144134277 1013904242 2773480762
+               1359893119 2600822924  528734635 1541459225]
+         Final (anvil.sha256-blocks Str Len Total 0 Init)
+      (anvil.hex-words Final)))
+
+(define anvil.str-digest
+  Str -> (cn "sha256:" (anvil.sha256-hex Str)))
+
+(define anvil.file-digest
+  "" -> ""
+  Path ->
+    (trap-error
+      (anvil.str-digest (read-file-as-string Path))
+      (/. E "")))
+
+\\ --- 2. JSON Formatting & Field/Array Parsing ---
+
+(define anvil.json-escape-chars
+  [] -> ""
+  [C | Cs] ->
+    (let Esc (cases (= C 34) (cn (anvil.bs) (anvil.dq))
+                    (= C 92) (cn (anvil.bs) (anvil.bs))
+                    (= C 10) (cn (anvil.bs) "n")
+                    (= C 13) (cn (anvil.bs) "r")
+                    (= C 9)  (cn (anvil.bs) "t")
+                    true (n->string C))
+      (cn Esc (anvil.json-escape-chars Cs))))
+
+(define anvil.str->bytes
+  Str I Len -> [] where (= I Len)
+  Str I Len -> [(shen-jit.u8 Str I) | (anvil.str->bytes Str (+ I 1) Len)])
+
+(define anvil.json-str
+  S -> (let Str (if (string? S) S (str S))
+            Q (anvil.dq)
+         (cn Q (cn (anvil.json-escape-chars
+                     (anvil.str->bytes Str 0 (shen-jit.bytes-length Str)))
+                   Q))))
+
+(define anvil.json-bool
+  true -> "true"
+  false -> "false")
+
+(define anvil.json-join
+  [] _ -> ""
+  [X] _ -> X
+  [X | Xs] Sep -> (cn X (cn Sep (anvil.json-join Xs Sep))))
+
+(define anvil.json-array
+  Items -> (cn "[" (cn (anvil.json-join Items ", ") "]")))
+
+(define anvil.json-kv
+  K V -> (cn (anvil.json-str K) (cn ": " V)))
+
+(define anvil.json-fuzz-entry
+  [Name Seed Trials] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "name" (anvil.json-str Name))
+                   (anvil.json-kv "seed" (str Seed))
+                   (anvil.json-kv "trials" (str Trials))]
+                  ", ")
+                "}")))
+
+(define anvil.json-sc-entry
+  [Fn ResCount Changed] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "fn" (anvil.json-str Fn))
+                   (anvil.json-kv "residual_helpers" (str ResCount))
+                   (anvil.json-kv "changed" (anvil.json-bool Changed))]
+                  ", ")
+                "}")))
+
+(define anvil.json-phase-entry
+  [Phase Ms] -> (anvil.json-kv Phase (str Ms)))
+
+(define anvil.substr-match?
+  _ _ _ J SubLen -> true where (= J SubLen)
+  Str Sub I J SubLen ->
+    (and (= (shen-jit.u8 Str (+ I J)) (shen-jit.u8 Sub J))
+         (anvil.substr-match? Str Sub I (+ J 1) SubLen)))
+
+(define anvil.json-find-substr
+  Str Sub I SLen SubLen -> -1 where (> (+ I SubLen) SLen)
+  Str Sub I SLen SubLen ->
+    (if (anvil.substr-match? Str Sub I 0 SubLen)
+        I
+        (anvil.json-find-substr Str Sub (+ I 1) SLen SubLen)))
+
+(define anvil.json-read-str-with-end
+  Str I Len Acc -> [Acc I] where (>= I Len)
+  Str I Len Acc ->
+    (let C (shen-jit.u8 Str I)
+      (cases (= C 34) [Acc (+ I 1)]
+             (and (= C 92) (< (+ I 1) Len))
+             (let Next (shen-jit.u8 Str (+ I 1))
+                  Ch (cases (= Next 110) (n->string 10)
+                            (= Next 114) (n->string 13)
+                            (= Next 116) (n->string 9)
+                            true (n->string Next))
+               (anvil.json-read-str-with-end Str (+ I 2) Len (cn Acc Ch)))
+             true
+             (anvil.json-read-str-with-end Str (+ I 1) Len (cn Acc (n->string C))))))
+
+(define anvil.json-skip-ws
+  Str I Len -> I where (>= I Len)
+  Str I Len ->
+    (let C (shen-jit.u8 Str I)
+      (if (or (= C 32) (= C 9) (= C 10) (= C 13))
+          (anvil.json-skip-ws Str (+ I 1) Len)
+          I)))
+
+(define anvil.json-get-str
+  Json Key ->
+    (let Needle (cn (anvil.json-str Key) ":")
+         SLen (shen-jit.bytes-length Json)
+         NLen (shen-jit.bytes-length Needle)
+         Pos (anvil.json-find-substr Json Needle 0 SLen NLen)
+      (if (< Pos 0)
+          ""
+          (let Start (anvil.json-skip-ws Json (+ Pos NLen) SLen)
+            (if (and (< Start SLen) (= (shen-jit.u8 Json Start) 34))
+                (hd (anvil.json-read-str-with-end Json (+ Start 1) SLen ""))
+                "")))))
+
+(define anvil.json-read-str-array-loop
+  Str I Len Acc -> (reverse Acc) where (>= I Len)
+  Str I Len Acc ->
+    (let J (anvil.json-skip-ws Str I Len)
+      (if (>= J Len)
+          (reverse Acc)
+          (let C (shen-jit.u8 Str J)
+            (cases (= C 93) (reverse Acc)
+                   (= C 44) (anvil.json-read-str-array-loop Str (+ J 1) Len Acc)
+                   (= C 34)
+                   (let Pair (anvil.json-read-str-with-end Str (+ J 1) Len "")
+                     (anvil.json-read-str-array-loop Str (hd (tl Pair)) Len [(hd Pair) | Acc]))
+                   true (reverse Acc))))))
+
+(define anvil.json-get-str-array
+  Json Key ->
+    (let Needle (cn (anvil.json-str Key) ":")
+         SLen (shen-jit.bytes-length Json)
+         NLen (shen-jit.bytes-length Needle)
+         Pos (anvil.json-find-substr Json Needle 0 SLen NLen)
+      (if (< Pos 0)
+          []
+          (let Start (anvil.json-skip-ws Json (+ Pos NLen) SLen)
+            (if (and (< Start SLen) (= (shen-jit.u8 Json Start) 91))
+                (anvil.json-read-str-array-loop Json (+ Start 1) SLen [])
+                [])))))
+
+\\ --- 3. Manifest Writing & Independent Claim Verification ---
+
+(define anvil.format-manifest
+  Mode Source Target Entry Closed ->
+    (let NL (anvil.nl)
+         FuzzJson (anvil.json-array (map (fn anvil.json-fuzz-entry) (value anvil.*fuzz-log*)))
+         DefvJson (anvil.json-array (map (fn anvil.json-str) (reverse (value anvil.*verified-fns*))))
+         LawsJson (anvil.json-array (map (/. L (anvil.json-str (hd L))) (reverse (value anvil.*verified-laws*))))
+         ScJson   (anvil.json-array (map (fn anvil.json-sc-entry) (value anvil.*sc-log*)))
+         ProfJson (cn "{" (cn (anvil.json-join (map (fn anvil.json-phase-entry) (value anvil.*profile-log*)) ", ") "}"))
+         SrcDigest (anvil.file-digest Source)
+         Fields   [(cn "  " (anvil.json-kv "anvil_version" (anvil.json-str (value anvil.*version*))))
+                   (cn "  " (anvil.json-kv "shen_version" (anvil.json-str (value *version*))))
+                   (cn "  " (anvil.json-kv "mode" (anvil.json-str Mode)))
+                   (cn "  " (anvil.json-kv "source" (anvil.json-str Source)))
+                   (cn "  " (anvil.json-kv "source_digest" (anvil.json-str SrcDigest)))
+                   (cn "  " (anvil.json-kv "target" (anvil.json-str Target)))
+                   (cn "  " (anvil.json-kv "entry" (anvil.json-str Entry)))
+                   (cn "  " (anvil.json-kv "closed" (anvil.json-bool Closed)))
+                   (cn "  " (anvil.json-kv "fuzz_checks" FuzzJson))
+                   (cn "  " (anvil.json-kv "defverified" DefvJson))
+                   (cn "  " (anvil.json-kv "verified_laws" LawsJson))
+                   (cn "  " (anvil.json-kv "egraph_rule_count" (str (length (value anvil.*egraph-rules*)))))
+                   (cn "  " (anvil.json-kv "targets" ScJson))
+                   (cn "  " (anvil.json-kv "profile_ms" ProfJson))]
+      (cn "{" (cn NL (cn (anvil.json-join Fields (cn "," NL)) (cn NL (cn "}" NL)))))))
+
+(define anvil.write-manifest
+  "" _ _ _ _ _ -> ok
+  Path Mode Source Target Entry Closed ->
+    (let Body (anvil.format-manifest Mode Source Target Entry Closed)
+         _ (write-to-file Path Body)
+      (do (output "[ANVIL] Wrote manifest ~A~%" Path) ok)))
+
+(define anvil.check-claimed-set
+  _ [] _ -> true
+  Kind [Claim | Rest] Actual ->
+    (if (element? Claim Actual)
+        (anvil.check-claimed-set Kind Rest Actual)
+        (error "[ANVIL] Manifest claim mismatch: ~A ~A was not verified" Kind Claim)))
+
+(define anvil.check-manifest
+  Path ->
+    (let Json (read-file-as-string Path)
+         Source (anvil.json-get-str Json "source")
+         Expected (anvil.json-get-str Json "source_digest")
+         ClaimedDefv (anvil.json-get-str-array Json "defverified")
+         ClaimedLaws (anvil.json-get-str-array Json "verified_laws")
+         Actual (anvil.file-digest Source)
+      (cases (= Source "")
+             (error "[ANVIL] Manifest missing source field: ~A" Path)
+             (= Expected "")
+             (error "[ANVIL] Manifest missing source_digest field: ~A" Path)
+             (not (= Expected Actual))
+             (error "[ANVIL] Manifest source digest mismatch for ~A (expected ~A, got ~A)"
+                    Source Expected Actual)
+             true
+             (let _ (anvil.cli.verify [Source])
+                  ActualDefv (map (fn str) (value anvil.*verified-fns*))
+                  ActualLaws (map (/. L (str (hd L))) (value anvil.*verified-laws*))
+                  _ (anvil.check-claimed-set "defverified" ClaimedDefv ActualDefv)
+                  _ (anvil.check-claimed-set "verified_law" ClaimedLaws ActualLaws)
+               (do (output "[ANVIL] Manifest verified: ~A (~A)~%" Path Actual)
+                   true)))))

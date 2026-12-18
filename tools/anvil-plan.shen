@@ -99,7 +99,9 @@
          Step [all N [StepHyp => StepConc]]
          Claim [all Var Body]
          Schema [[Base & Step] => Claim]
-         _ (plan.check-prop-type Schema)
+         _ (if (plan.check-prop-type Schema)
+               ok
+               (error "[ANVIL] Invalid induction schema formula: ~S" Schema))
          SavedKB (value plan.*kb*)
          SavedRewrite (value plan.*rewrite?*)
          \\ 1. Prove Base Case against current axioms

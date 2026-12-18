@@ -41,6 +41,7 @@
 (set anvil.memo.depth-option auto)
 (set anvil.memo.late-option auto)
 (set anvil.memo.capacity 0)
+(set anvil.memo.hits 0)
 
 (define anvil.memo.depth-limit
   Default -> (let N (value anvil.memo.depth-option) (if (= N auto) Default N)))
@@ -86,6 +87,17 @@
            (set shen.*infs* (+ N (inferences))) false))
 \\ Root hits across equivalent depth limits say nothing about reuse
 \\ inside a search. After a cold start, skip the cheapest depth band.
+(define anvil.maude.active?
+  -> (and (value anvil.*maude-mode*)
+          (or (cons? (value anvil.*rules*))
+              (cons? (value anvil.*ac-ops*))
+              (cons? (value anvil.*assoc-ops*))
+              (cons? (value anvil.*comm-ops*)))))
+
+(define anvil.maude.norm-args
+  [] _ -> []
+  [A | As] B -> [(anvil.normalize A B) | (anvil.maude.norm-args As B)])
+
 (define anvil.memo.check
   S T H D M R B L K C -> (anvil.memo.call S T H D M R B L K C)
     where (< (- M D) (value anvil.memo.minimum))
@@ -97,13 +109,14 @@
          _ (set anvil.memo.last 1)
          Step (value anvil.memo.step)
          Budget (if (= Step 1) (- M D) (shen-jit.quotient (- M D) Step))
-         Key [(<-address B 1) Budget (anvil.memo.rename S B) (anvil.memo.rename T B) (anvil.memo.rename H B)]
+         NormT (if (anvil.maude.active?) (anvil.normalize T B) T)
+         Key [(<-address B 1) Budget (anvil.memo.rename S B) (anvil.memo.rename NormT B) (anvil.memo.rename H B)]
          Found (shen-jit.dict-find (value anvil.memo.cache) Key)
       (if (element? (shen.lazyderef R B) (value anvil.memo.vars))
-          (anvil.memo.call S T H D M R B L K C)
+          (anvil.memo.call S NormT H D M R B L K C)
           (if (cons? Found)
               (do (if (> D 0) (set anvil.memo.reuse true) skip) (anvil.memo.hit (tl Found)))
-              (anvil.memo.miss S T H D M R B L K C Key)))))
+              (anvil.memo.miss S NormT H D M R B L K C Key)))))
 
 \\ Reuse the old machine code for small calls. For larger budgets only consider a fresh
 \\ proof slot independent of the inputs. Replay always takes the old path.
@@ -648,7 +661,17 @@
 (define anvil.scan.start
   F S T H D M R B L K C ->
     (if (and (value anvil.scan.active) (anvil.scan.check S D M R B L))
-        (anvil.scan.prefix F S H R B L K T C)
+        (if (anvil.maude.active?)
+            (let NormT (anvil.maude.norm-args T B)
+              (if (and (= S true)
+                       (element? F [thorn.eq | (value anvil.*eq-preds*)])
+                       (= (length NormT) 2))
+                  (let EqHit (is! (hd NormT) (hd (tl NormT)) B L K C)
+                    (if (= EqHit false)
+                        (anvil.scan.prefix F S H R B L K NormT C)
+                        EqHit))
+                  (anvil.scan.prefix F S H R B L K NormT C)))
+            (anvil.scan.prefix F S H R B L K T C))
         (anvil.scan.fallback F S T H D M R B L K C)))
 
 (define anvil.scan.limit
@@ -788,9 +811,12 @@
          Offset (<-address B 1)
          Budget (- M D)
          Room (value anvil.scan.room)
+         NormP (if (anvil.maude.active?)
+                   [(hd P) (hd (tl P)) | (anvil.maude.norm-args (tl (tl P)) B)]
+                   P)
          Key [(if (and (cons? Room) (<= Budget (hd Room))
                        (<= (+ Offset (tl Room)) (value shen.*prolog-memory*)))
-                  0 Offset) Budget (anvil.memo.rename P B) | (anvil.memo.rename H B)]
+                  0 Offset) Budget (anvil.memo.rename NormP B) | (anvil.memo.rename H B)]
          Found (shen-jit.dict-find (value anvil.memo.cache) Key)
          Alias (element? (shen.lazyderef R B) (value anvil.memo.vars))
          _ (if (and (> (value anvil.scan.sample) 0) (> (+ D D) M))

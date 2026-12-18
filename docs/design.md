@@ -210,3 +210,35 @@ additional modules alongside Shen/JIT’s native `prop` and `egraph` libraries:
   `plan.induct-nat`) plus an automated e-graph congruence and disjunctive
   case-splitting planner (`anvil.auto-prove-cases`) that prunes dead branches
   by backward DAG reachability before certifying each surviving lemma in THORN.
+- **`tools/anvil-manifest.shen`**: Emits deterministic JSON build witness
+  manifests (`--manifest FILE`) and per-phase timing breakdowns (`--profile`)
+  recording `mode`, `source`, `target`, `entry`, `closed`, `fuzz_checks`,
+  `defverified`, `verified_laws`, `egraph_rule_count`, `targets` (with residual
+  helper counts), and `profile_ms` prior to `shen-jit.save-closed`.
+
+## Scoped Maude/Memo State Contract & Soundness Boundaries (v0.3)
+
+- **Scoped rule/prover state (`anvil.with-rules`, `anvil.with-maude-state`)**:
+  Local induction hypotheses, guarded law assumptions (`[Guard => Eq]`),
+  interreduction, and THORN fallback runs save and restore `anvil.*rules*`,
+  `anvil.*egraph-rules*`, `thorn.*rewrite?*`, `thorn.*predicates*`, and
+  `anvil.memo.loaded` on both normal return and `trap-error` paths.
+- **Stock mode isolation**: `anvil prove` and `anvil compile` leave
+  `anvil.*maude-mode* = false`, so `anvil-memo.shen` executes its unchanged
+  stock-equivalent paths with zero inference drift. Under `anvil solve [--cache]`,
+  pure unit equations are completed into `anvil.*rules*` and stripped from mixed
+  relational KBs (leaving `thorn.*rewrite?* = false`), while `anvil.scan.start`,
+  `anvil.scan.run`, and `anvil.memo.check` normalize predicate arguments modulo
+  `E ∪ B` before hypothesis matching and failure-cache lookup.
+- **Call-graph auto-discovery**: When `[FN ...]` is omitted on `anvil forge`,
+  `anvil.discover-targets` walks `(ps Entry)` in bottom-up post-order (including
+  `(fn ...)` callbacks and cycle-guarded mutual recursion) excluding `Entry`,
+  `(external shen)`, and system prefixes.
+- **Algebraic datatypes & remaining soundness limits**: `defdata` and
+  `defdata-mutual` drive pattern-matrix exhaustiveness checks in `defverified`
+  and multi-constructor/mutual structural induction (`anvil.verify-mutual-laws`).
+  `defverified` skips `where`-guarded clauses for rule extraction, `egraph`
+  saturation is bounded (`6` iterations / `1000–2000` nodes) and requires
+  non-nullary, concrete-headed LHS patterns with `vars(RHS) ⊆ vars(LHS)`, and
+  induction rejects any branch where a `defverified` head remains unreduced on
+  the induction constructor.

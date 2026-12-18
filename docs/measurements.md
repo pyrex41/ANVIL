@@ -5,6 +5,29 @@ Reading a problem and turning its rules into predicates takes more.
 Then the prover searches. A saved executable can avoid the first two
 on later runs, but it still has to find the proof.
 
+## ANVIL v0.3 Forged Closed Binaries & Phase Profile
+
+Measured on macOS arm64 (`aarch64-darwin`) with Shen/JIT 0.21 and ShenOSKernel
+43.9 using `build/anvil forge --closed --profile`:
+
+| Example | `load` (ms) | `discover` (ms) | `supercompile` (ms) | Pre-save total (ms) | Closed Binary Size | Runtime Median (10 runs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `examples/packet.shen` | 5.20 | 0.07 | 0.38 | 5.68 | 354.1 KB | 3.62 ms |
+| `examples/futamura.shen` | 4.76 | 0.10 | 1.01 | 5.90 | 355.5 KB | 4.05 ms |
+| `examples/factor.shen` | 4.25 | 0.08 | 0.70 | 5.04 | 355.7 KB | 3.74 ms |
+| `examples/tree.shen` | 4.50 | 0.08 | 0.54 | 5.14 | 355.4 KB | ~3.7 ms |
+
+Note: the first cold process launch of `build/anvil` incurs macOS Mach-O startup
+overhead (~220 ms); subsequent warm `forge --closed` runs complete in ~14–16 ms
+wall time including `save-closed`, and the resulting ~355 KB closed binaries run
+in ~3.5–4.0 ms (essentially process startup). The full 14-test `tests/anvil.py`
+end-to-end suite (KBC completion, `prop` shrinking, `egraph` extraction,
+`defdata`/`defdata-mutual` induction, guarded laws, 150-instruction Futamura
+specialization, mixed `solve --cache` with `anvil.memo.hits > 0`, and THORN proof
+planning) completes in ~11 s including image rebuild.
+
+## Historical `shen-thorn` Prover Compilation Baseline (`6f66b72`)
+
 ## How to reproduce the measurements
 
 From the root of a built checkout, run the two commands separately.

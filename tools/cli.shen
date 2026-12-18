@@ -1,5 +1,5 @@
 (define anvil.cli.usage
-  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve FILE~%       anvil verify FILE~%       anvil forge [--closed] [--print-kl] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
+  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
 
 (define anvil.cli.compile
   ["--cache" | Args] Closed false -> (anvil.cli.compile Args Closed true)
@@ -19,22 +19,51 @@
 (define anvil.cli.forge
   ["--closed" | Args] false PrintKL -> (anvil.cli.forge Args true PrintKL)
   ["--print-kl" | Args] Closed false -> (anvil.cli.forge Args Closed true)
+  ["--profile" | Args] Closed PrintKL ->
+    (do (set anvil.*profile-mode* true) (anvil.cli.forge Args Closed PrintKL))
+  ["--manifest" Path | Args] Closed PrintKL ->
+    (do (set anvil.*manifest-path* Path) (anvil.cli.forge Args Closed PrintKL))
   [Source "-e" Entry "-o" Target | Fns] Closed PrintKL ->
     (let EntrySym (intern Entry)
          FnSyms (map (fn intern) Fns)
       (anvil.build-verified-opts Source Target EntrySym FnSyms Closed PrintKL))
-    where (and (not (element? Source ["--closed" "--print-kl" "-e" "-o"]))
-               (not (element? Entry ["--closed" "--print-kl" "-e" "-o"]))
-               (not (element? Target ["--closed" "--print-kl" "-e" "-o"])))
+    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "-e" "-o"]))
+               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "-e" "-o"]))
+               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "-e" "-o"])))
   _ _ _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
+
+(define anvil.cli.verify
+  ["--check-manifest" Path] -> (anvil.check-manifest Path)
+  ["--profile" | Args] -> (do (set anvil.*profile-mode* true) (anvil.cli.verify Args))
+  ["--manifest" Path | Args] -> (do (set anvil.*manifest-path* Path) (anvil.cli.verify Args))
+  [File] ->
+    (let T0 (get-time run)
+         _ (anvil.reset-theory)
+         _ (anvil.seed-list-laws)
+         _ (anvil.manifest.reset)
+         _ (set anvil.*verified-laws* [])
+         _ (set anvil.*verified-fns* [])
+         _ (set anvil.*datatypes* (anvil.default-datatypes))
+         _ (load File)
+         T1 (get-time run)
+         LoadMs (anvil.elapsed-ms T0 T1)
+         _ (anvil.manifest.record-phase "load" LoadMs)
+         _ (anvil.manifest.record-phase "total" LoadMs)
+         _ (if (value anvil.*profile-mode*)
+               (output "[ANVIL] Profile (ms): load=~S total=~S~%" LoadMs LoadMs)
+               ok)
+      (anvil.write-manifest (value anvil.*manifest-path*) "verify" File "" "" false))
+    where (not (element? File ["--profile" "--manifest"]))
+  _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
 
 (define anvil.cli.run
   ["--help"] -> (anvil.cli.usage)
   ["prove" "--cache" File] -> (do (anvil.memo.configure auto auto auto) (load File))
   ["prove" File] -> (load File) where (not (= File "--cache"))
   ["compile" | Args] -> (anvil.cli.compile Args false false)
-  ["solve" File] -> (do (anvil.maude.enable) (load File))
-  ["verify" File] -> (do (anvil.reset-theory) (anvil.seed-list-laws) (set anvil.*verified-laws* []) (load File))
+  ["solve" "--cache" File] -> (do (anvil.memo.configure auto auto auto) (anvil.maude.enable) (load File))
+  ["solve" File] -> (do (anvil.maude.enable) (load File)) where (not (= File "--cache"))
+  ["verify" | Args] -> (anvil.cli.verify Args)
   ["forge" | Args] -> (anvil.cli.forge Args false false)
   _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
 

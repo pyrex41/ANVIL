@@ -74,7 +74,7 @@
 
           anvil = pkgs.stdenv.mkDerivation {
             pname = "anvil";
-            version = "0.2.0";
+            version = "0.3.0";
             src = pkgs.lib.cleanSourceWith {
               src = self;
               filter = path: type:
@@ -172,7 +172,7 @@
           shen-jit = self.packages.${system}.shen-jit;
           shen-kernel = self.packages.${system}.shen-kernel;
 
-          mkTestCheck = name: script:
+          mkTestCheck = name: cmd:
             pkgs.stdenvNoCC.mkDerivation {
               inherit name;
               src = pkgs.lib.cleanSourceWith {
@@ -189,15 +189,17 @@
                 cp "${anvilPkg}/libexec/anvil/prover" build/prover
                 ln -s "${shen-jit}" .deps/jit
                 ln -s "${shen-kernel}" .deps/kernel
-                python3 -B "${script}"
+                ${cmd}
                 touch "$out"
               '';
             };
         in
         {
           build = anvilPkg;
-          test-anvil = mkTestCheck "anvil-test-anvil" "tests/anvil.py";
-          test-cli = mkTestCheck "anvil-test-cli" "tests/cli.py";
+          test-anvil = mkTestCheck "anvil-test-anvil" "python3 -B tests/anvil.py";
+          test-cli = mkTestCheck "anvil-test-cli" "python3 -B tests/cli.py";
+          test-differential-smoke = mkTestCheck "anvil-test-differential-smoke"
+            "python3 -B tests/bench/anvil_differential.py --count 10 --jobs 1";
         });
     };
 }
