@@ -120,10 +120,11 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         if marker not in geo_prf:
             raise SystemExit(f"missing {marker!r} in geo169-slice-proof.txt")
 
-    # 8. Automated e-graph congruence + case-splitting planner with DAG pruning (auto-geo169.shen).
+    # 8. Automated e-graph congruence + case-splitting planner -> Tarver (datatype plan) -> THORN20.
     out = run(cli, "prove", ROOT / "examples/auto-geo169.shen", cwd=work)
     if ("Wrote auto-geo169-proof.txt" not in out or "equality = true" in out
-            or "needed for proof DAG." not in out):
+            or "needed for proof DAG." not in out
+            or "[ANVIL] Tarver (datatype plan) typecheck passed." not in out):
         raise SystemExit(f"unexpected auto-geo169 output:\n{out}")
     dag_line = next(l for l in out.splitlines() if "needed for proof DAG." in l)
     parts = dag_line.replace(";", "").split()
@@ -132,9 +133,9 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         raise SystemExit(f"expected backward DAG pruning (explored > needed > 0), got: {dag_line}")
     auto_prf = (work / "auto-geo169-proof.txt").read_text()
     for marker in ("Automated ANVIL E-Graph + Case-Split Planner -> THORN Verifier",
-                   "Incidence consequence ",
-                   "Two common points force point coincidence or line coincidence.",
-                   "Close both alternatives of this geometric case."):
+                   "Derived consequence ",
+                   "Case split from disjunctive axiom.",
+                   "Close both alternatives of this case split."):
         if marker not in auto_prf:
             raise SystemExit(f"missing {marker!r} in auto-geo169-proof.txt")
 
@@ -400,6 +401,43 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     out = run(ROOT / "build/prover", "eval", "-l", ROOT / "tests/anvil-props.shen", cwd=work)
     if "All ANVIL -m prop properties passed" not in out:
         raise SystemExit(f"ANVIL -m prop property suite failed:\n{out}")
+
+    # 16. Generalized KB planner (non-geometry theory) -> typed Tarver (datatype plan) + negative plan check.
+    gen_plan_src = work / "general-plan.shen"
+    gen_plan_src.write_text(
+        "(define graph-kb ->\n"
+        "  [[all x [x = x]]\n"
+        "   [all x [all y [[x = y] => [y = x]]]]\n"
+        "   [all x [all y [all z [[[x = y] & [y = z]] => [x = z]]]]]\n"
+        "   [all x [all y [all c [[[x = y] & [color y c]] => [color x c]]]]]\n"
+        "   [all u [all w [[edge u w] => [[u = w] v [color u red]]]]]\n"
+        "   [[[color a red] & [color b red]] => [bad a]]\n"
+        "   [[a = b] => [bad a]]\n"
+        "   [edge a b]\n"
+        "   [color b red]])\n"
+        "(plan.begin \"Generalized Graph-Coloring Tarver Plan\" false 8 (graph-kb))\n"
+        "(anvil.auto-plan-kb 2 [] (graph-kb) [bad a])\n"
+        "(plan.save-transcript \"graph-plan-proof.txt\")\n"
+        "(output \"Wrote graph-plan-proof.txt~%\")\n"
+    )
+    out = run(cli, "prove", gen_plan_src, cwd=work)
+    if ("Wrote graph-plan-proof.txt" not in out
+            or "[ANVIL] Tarver (datatype plan) typecheck passed." not in out
+            or "equality = true" in out):
+        raise SystemExit(f"generalized Tarver plan failed:\n{out}")
+    graph_prf = (work / "graph-plan-proof.txt").read_text()
+    if "Case split from disjunctive axiom." not in graph_prf or "> hyp" not in graph_prf:
+        raise SystemExit(f"unexpected graph-plan-proof.txt:\n{graph_prf}")
+
+    bad_plan_src = work / "bad-tarver-plan.shen"
+    bad_plan_src.write_text(
+        "(let BadAST (plan.build-tarver-plan [[a = b]] [a = c]\n"
+        "              [[\"smuggle\" [[a = c]] [a = c]]])\n"
+        "  (plan.typecheck-tarver-plan BadAST))\n"
+    )
+    out = run(cli, "prove", bad_plan_src, cwd=work, success=False)
+    if "failed Tarver (datatype plan) typecheck" not in out:
+        raise SystemExit(f"expected Tarver (datatype plan) to reject smuggled axiom, got:\n{out}")
 
     # Remove compiler and sources to confirm all forged binaries are truly standalone closed executables.
     cli.unlink()

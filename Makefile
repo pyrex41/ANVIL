@@ -21,6 +21,7 @@ build/prover: $(DEPS_STAMP) tests/anvil-setup.shen tools/anvil-memo.shen tools/a
 	cd "$(THORN)" && "$(abspath $(STLIB))" eval -m prop -m numbers \
 	  -e '(let Saved (external shen) _ (put shen shen.external-symbols (remove find Saved) (value *property-vector*)) _ (load "$(abspath $(EGRAPH))") (put shen shen.external-symbols Saved (value *property-vector*)))' \
 	  -l "$(abspath tests/anvil-setup.shen)" \
+	  -l "planner.shen" \
 	  -l "$(abspath tools/anvil-memo.shen)" -l "$(abspath tools/anvil-program.shen)" \
 	  -l "$(abspath tools/anvil-maude.shen)" -l "$(abspath tools/anvil-complete.shen)" \
 	  -l "$(abspath tools/anvil-manifest.shen)" \

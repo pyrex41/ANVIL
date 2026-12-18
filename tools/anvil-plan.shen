@@ -117,3 +117,60 @@
          _ (set plan.*rewrite?* SavedRewrite)
          _ (set plan.*kb* (append SavedKB [Claim]))
       true))
+
+\\ --- Tarver (datatype plan) Synthesis, Static Shen Typecheck & Minimal-Slice Execution ---
+
+(define plan.to-cons-ast
+  [] -> []
+  [H | T] -> [cons (plan.to-cons-ast H) (plan.to-cons-ast T)]
+  X -> X)
+
+(define plan.steps->tarver-ast
+  [] -> [cons [end-of-plan] []]
+  [[Banner Slice Formula] | Rest] ->
+    (let Tail (plan.steps->tarver-ast Rest)
+         Step [cons [<-kb (plan.to-cons-ast Formula)] Tail]
+         WithKB (if (cons? Slice)
+                    [cons [kb-> (plan.to-cons-ast Slice)] Step]
+                    Step)
+      (if (= Banner "")
+          WithKB
+          [cons [comment Banner] WithKB])))
+
+\\ Build a literal Tarver (datatype plan) AST:
+\\   [Axioms Goal (initialise-plan) (comment ...) (kb-> Slice1) (<-kb L1) ... (<-kb Goal) (end-of-plan)]
+(define plan.build-tarver-plan
+  Axioms Goal Steps ->
+    [cons (plan.to-cons-ast Axioms)
+      [cons (plan.to-cons-ast Goal)
+        [cons [initialise-plan]
+          (plan.steps->tarver-ast Steps)]]])
+
+\\ Statically type-check PlanAST against Mark Tarver's (datatype plan) in planner.shen.
+\\ Enforces: every formula : prop, every (kb-> L*) satisfies (subset? L* L), and plan ends in (<-kb Goal).
+(define plan.typecheck-tarver-plan
+  PlanAST ->
+    (let Verdict (trap-error (shen.typecheck PlanAST plan) (/. E false))
+      (if (= Verdict plan)
+          (do (output "[ANVIL] Tarver (datatype plan) typecheck passed.~%") true)
+          (error "[ANVIL] Synthesized plan failed Tarver (datatype plan) typecheck"))))
+
+(define plan.exec-tarver-steps
+  [] -> true
+  [[Banner Slice Formula] | Rest] ->
+    (let _ (plan.reload-kb Slice)
+         Prepared (plan.prepare-formula Formula)
+         Ok (<-kb Prepared)
+      (if Ok
+          (let Trace (plan.read-prf)
+               _ (plan.emit (make-string "~%~%~A~%~%~%~%~A" Banner Trace))
+            (plan.exec-tarver-steps Rest))
+          (error "[ANVIL] THORN failed on minimal-slice step (~A): ~S" Banner Formula))))
+
+\\ Type-check a synthesized Tarver plan, then certify every minimal (kb-> Slice) / (<-kb Formula)
+\\ step through THORN20 and collect the cumulative prf.txt transcript.
+(define plan.execute-tarver-plan
+  Axioms Goal Steps ->
+    (let PlanAST (plan.build-tarver-plan Axioms Goal Steps)
+         _ (plan.typecheck-tarver-plan PlanAST)
+      (plan.exec-tarver-steps Steps)))
