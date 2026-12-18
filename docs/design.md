@@ -171,6 +171,19 @@ binding as dispatch targets for the prover. This omits names left over
 from discarded tautologies. This declaration does not cover arbitrary calls
 inside a user-defined theorem constructor.
 
+## Reproducible Nix packaging
+
+`flake.nix` fetches and verifies the same pinned Shen/JIT v0.21 and
+ShenOSKernel 43.9 tarballs as `tools/deps.sh` using `pkgs.fetchurl`, exposing
+`packages.<system>.{shen-jit,shen-kernel,anvil,default}`, `apps`, `devShells`,
+and sandboxed `checks.{build,test-anvil,test-cli}`. Because Shen/JIT saved
+executables (`shen-jit-stlib`, `build/prover`, `build/anvil`) carry an
+appended heap image trailer, the Nix derivations set `dontStrip = true`,
+`dontPatchELF = true`, and `dontFixup = true` so the binary payload is never
+rewritten. `Makefile` honours `JIT_DIR` and `KERNEL_DIR` overrides so Nix
+builds and `nix develop` shells bypass `tools/deps.sh` while plain `make`
+remains self-contained.
+
 ## ANVIL equational, verification, supercompilation & planning layers
 
 Built on top of the specialized THORN image (`build/prover`), ANVIL loads six

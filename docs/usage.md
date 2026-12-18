@@ -1,6 +1,24 @@
 # Using ANVIL
 
-Run these examples from the [checkout](../README.md#try-it) with `build` on your PATH.
+Run these examples from the [checkout](../README.md#try-it) with `build` (or
+`./result/bin` after `nix build`) on your PATH, or run inside `nix develop`.
+
+## Nix flake outputs
+
+`flake.nix` pins Shen/JIT v0.21 (`packages.<system>.shen-jit`), ShenOSKernel
+43.9 (`packages.<system>.shen-kernel`), and the ANVIL executable
+(`packages.<system>.anvil` / `default`) for `aarch64-darwin`, `x86_64-linux`,
+and `aarch64-linux`:
+
+```sh
+nix build                     # produces ./result/bin/anvil and licenses
+nix run . -- --help           # invokes ANVIL directly
+nix flake check               # runs build, tests/anvil.py, and tests/cli.py
+nix develop                   # enters dev shell with make, python3, CC, JIT_DIR, KERNEL_DIR
+```
+
+Outside Nix, `make` falls back to `tools/deps.sh` to fetch and SHA-256 verify
+the same pinned release archives into `.deps/`.
 
 ## Commands
 

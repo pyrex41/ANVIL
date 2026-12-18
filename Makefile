@@ -1,7 +1,10 @@
 PYTHON ?= python3
-THORN := .deps/kernel/lib/thorn
-STLIB := .deps/jit/shen-jit-stlib
-EGRAPH := .deps/jit/lib/egraph.shen
+JIT_DIR ?= .deps/jit
+KERNEL_DIR ?= .deps/kernel
+THORN := $(KERNEL_DIR)/lib/thorn
+STLIB := $(JIT_DIR)/shen-jit-stlib
+EGRAPH := $(JIT_DIR)/lib/egraph.shen
+DEPS_STAMP := $(if $(filter .deps/jit,$(JIT_DIR)),.deps/ready,)
 BENCH := $(PYTHON) -B tests/bench/anvil_compile.py
 ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen
 
@@ -13,7 +16,7 @@ deps: .deps/ready
 	sh tools/deps.sh
 	touch $@
 
-build/prover: .deps/ready tests/anvil-setup.shen tools/anvil-memo.shen tools/anvil-program.shen $(ANVIL_TOOLS) tools/cli.shen
+build/prover: $(DEPS_STAMP) tests/anvil-setup.shen tools/anvil-memo.shen tools/anvil-program.shen $(ANVIL_TOOLS) tools/cli.shen
 	mkdir -p build
 	cd "$(THORN)" && "$(abspath $(STLIB))" eval -m prop -m numbers \
 	  -e '(let Saved (external shen) _ (put shen shen.external-symbols (remove find Saved) (value *property-vector*)) _ (load "$(abspath $(EGRAPH))") (put shen shen.external-symbols Saved (value *property-vector*)))' \
@@ -29,9 +32,9 @@ build/anvil: build/prover
 	$< eval -e '(shen-jit.save-executable "$@.tmp" anvil.cli.main)' >/dev/null
 	mv "$@.tmp" "$@"
 
-build/shen-process.so: .deps/ready
+build/shen-process.so: $(DEPS_STAMP)
 	mkdir -p build
-	sh .deps/jit/lib/build-process.sh $@
+	sh "$(JIT_DIR)/lib/build-process.sh" $@
 
 test: test-cli test-anvil test-image test-properties
 test-cli: build/anvil

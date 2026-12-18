@@ -1,5 +1,7 @@
 /.deps/
 /build/
 /prf.txt
+/result
+/result-*
 __pycache__/
 *.pyc

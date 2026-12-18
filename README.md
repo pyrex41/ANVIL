@@ -29,6 +29,30 @@ ANVIL preserves full trace-compatible THORN proving and compilation (`prove`,
 
 ## Try it
 
+### With Nix (recommended)
+
+ANVIL ships a [Nix flake](flake.nix) that pins Shen/JIT, ShenOSKernel, and
+the build/test toolchain for macOS (Apple silicon) and Linux (`x86_64-linux`,
+`aarch64-linux`):
+
+```sh
+# Run directly without cloning
+nix run github:pyrex41/ANVIL -- --help
+
+# Or from a local checkout: build, run checks, or enter the dev shell
+git clone https://github.com/pyrex41/ANVIL.git
+cd ANVIL
+nix build                 # builds ./result/bin/anvil
+nix flake check           # runs build, test-anvil, and test-cli in Nix
+nix develop               # provides make, python3, CC, and links .deps/ to the Nix store
+```
+
+Inside `nix develop`, `JIT_DIR` and `KERNEL_DIR` point directly to the pinned
+Nix store derivations (and `.deps/jit` / `.deps/kernel` are symlinked
+automatically), so `make` and `make test` run offline without `curl`.
+
+### Without Nix
+
 On macOS (Apple silicon) or Linux (x86-64 or arm64), you’ll need Git,
 Make, curl, tar and either `sha256sum` or `shasum`.
 
@@ -39,7 +63,7 @@ make
 export PATH="$PWD/build:$PATH"
 ```
 
-`make` downloads and verifies Shen/JIT and the Shen kernel.
+`make` downloads and verifies Shen/JIT and the Shen kernel via `tools/deps.sh`.
 
 ### 1. Solve equational theories (`groups.shen`)
 
