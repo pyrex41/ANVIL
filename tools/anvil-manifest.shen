@@ -8,12 +8,32 @@
 (set anvil.*profile-log* [])
 (set anvil.*manifest-path* "")
 (set anvil.*profile-mode* false)
+(set anvil.*buri-bundle-dir* "")
+(set anvil.*bundle-targets* [])
+(set anvil.*bundle-spec-defs* [])
+(set anvil.*egraph-trace* [])
 
 (define anvil.manifest.reset
   -> (do (set anvil.*fuzz-log* [])
          (set anvil.*sc-log* [])
          (set anvil.*profile-log* [])
+         (set anvil.*bundle-targets* [])
+         (set anvil.*bundle-spec-defs* [])
+         (set anvil.*egraph-trace* [])
          ok))
+
+(define anvil.bundle.reset-egraph-trace
+  -> (do (set anvil.*egraph-trace* []) ok))
+
+(define anvil.bundle.record-egraph-rewrite
+  From To ->
+    (set anvil.*egraph-trace* (append (value anvil.*egraph-trace*) [[From To]])))
+
+(define anvil.bundle.record-target
+  Fn Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace ->
+    (set anvil.*bundle-targets*
+         (append (value anvil.*bundle-targets*)
+                 [[Fn Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace]])))
 
 (define anvil.manifest.record-fuzz
   Name Seed Trials ->
@@ -437,3 +457,176 @@
                   _ (anvil.check-claimed-set "verified_law" ClaimedLaws ActualLaws)
                (do (output "[ANVIL] Manifest verified: ~A (~A)~%" Path Actual)
                    true)))))
+
+\\ --- 4. KLambda S-Expression Serializer & Buri Proof-Carrying Bundle ---
+
+(define anvil.kl->sexp
+  [] -> "()"
+  X -> (anvil.json-str X) where (string? X)
+  [H | T] -> (cn "(" (cn (anvil.kl-list->sexp [H | T]) ")"))
+  X -> (str X))
+
+(define anvil.kl-list->sexp
+  [X] -> (anvil.kl->sexp X)
+  [X | Xs] -> (cn (anvil.kl->sexp X) (cn " " (anvil.kl-list->sexp Xs))) where (cons? Xs)
+  [X | Y] -> (cn (anvil.kl->sexp X) (cn " . " (anvil.kl->sexp Y))))
+
+(define anvil.kl-defs->text
+  [] -> ""
+  Defs -> (cn (anvil.json-join (map (fn anvil.kl->sexp) Defs) (anvil.nl)) (anvil.nl)))
+
+(define anvil.ends-with-slash?
+  S -> (let Len (shen-jit.bytes-length S)
+         (and (> Len 0) (= (shen-jit.u8 S (- Len 1)) 47))))
+
+(define anvil.path-join
+  Dir File -> (if (anvil.ends-with-slash? Dir)
+                  (cn Dir File)
+                  (cn Dir (cn "/" File))))
+
+(define anvil.collect-defun-kl
+  [] -> []
+  [F | Fs] ->
+    (let KL (trap-error (ps F) (/. E []))
+      (if (and (cons? KL) (= (hd KL) defun))
+          [KL | (anvil.collect-defun-kl Fs)]
+          (anvil.collect-defun-kl Fs))))
+
+(define anvil.bundle.capture-specs
+  Targets ->
+    (let Res (anvil.discover-dfs-list Targets [[] []])
+         Order (hd (tl Res))
+      (set anvil.*bundle-spec-defs* (anvil.collect-defun-kl Order))))
+
+(define anvil.bundle-collect-specs
+  [] -> []
+  [[_ _ SpecKL _ _ _ _] | Rest] -> [SpecKL | (anvil.bundle-collect-specs Rest)])
+
+(define anvil.bundle-collect-residuals
+  [] -> []
+  [[_ _ _ ResidualKL ResDefs _ _] | Rest] ->
+    (append ResDefs [ResidualKL | (anvil.bundle-collect-residuals Rest)]))
+
+(define anvil.json-datatype-entry
+  [Name Ctors] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "name" (anvil.json-str Name))
+                   (anvil.json-kv "ctors"
+                     (anvil.json-array (map (/. C (anvil.json-str (anvil.kl->sexp C))) Ctors)))]
+                  ", ")
+                "}")))
+
+(define anvil.json-defverified-eq
+  [Fn Lhs Rhs] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "fn" (anvil.json-str Fn))
+                   (anvil.json-kv "lhs" (anvil.json-str (anvil.kl->sexp Lhs)))
+                   (anvil.json-kv "rhs" (anvil.json-str (anvil.kl->sexp Rhs)))]
+                  ", ")
+                "}")))
+
+(define anvil.json-law-entry
+  [Name Formula] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "name" (anvil.json-str Name))
+                   (anvil.json-kv "formula" (anvil.json-str (anvil.kl->sexp Formula)))]
+                  ", ")
+                "}")))
+
+(define anvil.json-egraph-rule-entry
+  R ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "name" (anvil.json-str (egraph.rule-name R)))
+                   (anvil.json-kv "lhs" (anvil.json-str (anvil.kl->sexp (egraph.rule-lhs R))))
+                   (anvil.json-kv "rhs" (anvil.json-str (anvil.kl->sexp (egraph.rule-rhs R))))]
+                  ", ")
+                "}")))
+
+(define anvil.json-egraph-rewrite
+  [From To] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "from" (anvil.json-str (anvil.kl->sexp From)))
+                   (anvil.json-kv "to" (anvil.json-str (anvil.kl->sexp To)))]
+                  ", ")
+                "}")))
+
+(define anvil.json-spec-corr
+  [GenCall ResFn Params] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "gen_call" (anvil.json-str (anvil.kl->sexp GenCall)))
+                   (anvil.json-kv "residual_fn" (anvil.json-str ResFn))
+                   (anvil.json-kv "params" (anvil.json-array (map (fn anvil.json-str) Params)))]
+                  ", ")
+                "}")))
+
+(define anvil.json-bundle-target
+  [Fn Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "fn" (anvil.json-str Fn))
+                   (anvil.json-kv "changed" (anvil.json-bool Changed))
+                   (anvil.json-kv "spec_kl" (anvil.json-str (anvil.kl->sexp SpecKL)))
+                   (anvil.json-kv "residual_kl" (anvil.json-str (anvil.kl->sexp ResidualKL)))
+                   (anvil.json-kv "residual_helpers"
+                     (anvil.json-array (map (/. D (anvil.json-str (anvil.kl->sexp D))) ResDefs)))
+                   (anvil.json-kv "egraph_rewrites"
+                     (anvil.json-array (map (fn anvil.json-egraph-rewrite) EgraphTrace)))
+                   (anvil.json-kv "spec_correspondence"
+                     (anvil.json-array (map (fn anvil.json-spec-corr) SpecCache)))]
+                  ", ")
+                "}")))
+
+(define anvil.format-certificate
+  Source Entry Closed SpecDigest ResDigest Targets ->
+    (let NL (anvil.nl)
+         BJson (cn "{" (cn (anvil.json-join
+                             [(anvil.json-kv "ac" (anvil.json-array (map (fn anvil.json-str) (value anvil.*ac-ops*))))
+                              (anvil.json-kv "assoc" (anvil.json-array (map (fn anvil.json-str) (value anvil.*assoc-ops*))))
+                              (anvil.json-kv "comm" (anvil.json-array (map (fn anvil.json-str) (value anvil.*comm-ops*))))]
+                             ", ")
+                           "}"))
+         DtJson (anvil.json-array (map (fn anvil.json-datatype-entry) (value anvil.*datatypes*)))
+         DefvJson (anvil.json-array (map (fn anvil.json-str) (reverse (value anvil.*verified-fns*))))
+         DefvEqsJson (anvil.json-array (map (fn anvil.json-defverified-eq) (value anvil.*defverified-eqs*)))
+         LawsJson (anvil.json-array (map (fn anvil.json-law-entry) (reverse (value anvil.*verified-laws*))))
+         AllRules (append (value anvil.*egraph-rules*) (anvil.structural-egraph-rules))
+         RulesJson (anvil.json-array (map (fn anvil.json-egraph-rule-entry) AllRules))
+         TargetsJson (anvil.json-array (map (fn anvil.json-bundle-target) Targets))
+         SrcDigest (anvil.file-digest Source)
+         Fields [(cn "  " (anvil.json-kv "format" (anvil.json-str "anvil-buri-bundle-1")))
+                 (cn "  " (anvil.json-kv "anvil_version" (anvil.json-str (value anvil.*version*))))
+                 (cn "  " (anvil.json-kv "shen_version" (anvil.json-str (value *version*))))
+                 (cn "  " (anvil.json-kv "source" (anvil.json-str Source)))
+                 (cn "  " (anvil.json-kv "source_digest" (anvil.json-str SrcDigest)))
+                 (cn "  " (anvil.json-kv "entry" (anvil.json-str Entry)))
+                 (cn "  " (anvil.json-kv "closed" (anvil.json-bool Closed)))
+                 (cn "  " (anvil.json-kv "spec_kl" (anvil.json-str "spec.kl")))
+                 (cn "  " (anvil.json-kv "spec_kl_digest" (anvil.json-str SpecDigest)))
+                 (cn "  " (anvil.json-kv "residual_kl" (anvil.json-str "residual.kl")))
+                 (cn "  " (anvil.json-kv "residual_kl_digest" (anvil.json-str ResDigest)))
+                 (cn "  " (anvil.json-kv "b_theory" BJson))
+                 (cn "  " (anvil.json-kv "datatypes" DtJson))
+                 (cn "  " (anvil.json-kv "defverified" DefvJson))
+                 (cn "  " (anvil.json-kv "defverified_equations" DefvEqsJson))
+                 (cn "  " (anvil.json-kv "verified_laws" LawsJson))
+                 (cn "  " (anvil.json-kv "egraph_rules" RulesJson))
+                 (cn "  " (anvil.json-kv "targets" TargetsJson))]
+      (cn "{" (cn NL (cn (anvil.json-join Fields (cn "," NL)) (cn NL (cn "}" NL)))))))
+
+(define anvil.write-buri-bundle
+  "" _ _ _ -> ok
+  Dir Source Entry Closed ->
+    (let Targets (value anvil.*bundle-targets*)
+         SpecDefs (let S (value anvil.*bundle-spec-defs*)
+                    (if (empty? S) (anvil.bundle-collect-specs Targets) S))
+         SpecText (anvil.kl-defs->text SpecDefs)
+         ResText (anvil.kl-defs->text (anvil.bundle-collect-residuals Targets))
+         SpecPath (anvil.path-join Dir "spec.kl")
+         ResPath (anvil.path-join Dir "residual.kl")
+         CertPath (anvil.path-join Dir "certificate.json")
+         _ (write-to-file SpecPath SpecText)
+         _ (write-to-file ResPath ResText)
+         SpecDigest (anvil.str-digest SpecText)
+         ResDigest (anvil.str-digest ResText)
+         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest Targets)
+         _ (write-to-file CertPath CertText)
+      (do (output "[ANVIL] Wrote Buri bundle ~A~%" Dir) ok)))

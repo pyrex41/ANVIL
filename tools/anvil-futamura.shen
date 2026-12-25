@@ -432,7 +432,12 @@
   [and A B] Rules -> [and (anvil.egraph-pass A Rules) (anvil.egraph-pass B Rules)]
   [or A B] Rules -> [or (anvil.egraph-pass A Rules) (anvil.egraph-pass B Rules)]
   [freeze Body] Rules -> [freeze (anvil.egraph-pass Body Rules)]
-  Expr Rules -> (egraph.simplify Expr Rules 6 1000 (fn anvil.kl-cost))
+  Expr Rules ->
+    (let Opt (egraph.simplify Expr Rules 6 1000 (fn anvil.kl-cost))
+         _ (if (not (= Opt Expr))
+               (anvil.bundle.record-egraph-rewrite Expr Opt)
+               skip)
+      Opt)
     where (and (cons? Expr) (anvil.egraph-pure-expr? Expr))
   [Op | Args] Rules -> [Op | (map (/. A (anvil.egraph-pass A Rules)) Args)]
   Expr _ -> Expr)
@@ -461,6 +466,7 @@
   [defun F Params Body] ->
     (let _ (set anvil.*residual-defs* [])
          _ (set anvil.*spec-cache* [])
+         _ (anvil.bundle.reset-egraph-trace)
          Opt1 (anvil.sc (value anvil.*sc-fuel*) Body [] [] Params)
          Opt2 (anvil.egraph-optimize Opt1)
          OptBody (if (= Opt2 Opt1)
@@ -469,9 +475,14 @@
          ResDefs (map (fn anvil.optimize-residual) (reverse (value anvil.*residual-defs*)))
          _ (map (fn anvil.install-kl) ResDefs)
          Changed (not (= OptBody Body))
+         SpecKL [defun F Params Body]
+         FinalKL [defun F Params (if Changed OptBody Body)]
+         _ (anvil.bundle.record-target F Changed SpecKL FinalKL ResDefs
+                                       (reverse (value anvil.*spec-cache*))
+                                       (value anvil.*egraph-trace*))
          _ (anvil.manifest.record-sc F (length ResDefs) Changed)
          _ (if Changed
-               (do (anvil.install-kl [defun F Params OptBody])
+               (do (anvil.install-kl FinalKL)
                    (output "[ANVIL] Supercompiled ~A (~A residual helpers)~%"
                            F (length ResDefs)))
                skip)

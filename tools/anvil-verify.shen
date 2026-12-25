@@ -8,6 +8,7 @@
 
 (set anvil.*verified-laws* [])
 (set anvil.*verified-fns* [])
+(set anvil.*defverified-eqs* [])
 (set anvil.*datatypes* (anvil.default-datatypes))
 (set anvil.*list-induct-depth* 12)
 
@@ -116,7 +117,9 @@
                     (anvil.calls-decrease? F Body Pat)
                     (anvil.body-pure? Body))
                (let Vars (anvil.collect-shen-vars [Pat Body] [])
-                 (anvil.admit-rule [F | Pat] Body Vars))
+                 (do (set anvil.*defverified-eqs*
+                          (append (value anvil.*defverified-eqs*) [[F [F | Pat] Body]]))
+                     (anvil.admit-rule [F | Pat] Body Vars)))
                skip)
       (anvil.extract-parsed F Rest [Pat | PrevPats])))
 
@@ -712,7 +715,8 @@
 
 (define anvil.build-verified-opts
   Source Target Entry Targets Closed PrintKL ->
-    (let _ (if (or (= Source Target) (anvil.program.readable? Target))
+    (let _ (if (and (not (= Target "/dev/null"))
+                    (or (= Source Target) (anvil.program.readable? Target)))
                (error "expected a new output file distinct from source")
                skip)
          TStart (get-time run)
@@ -721,6 +725,7 @@
          _ (anvil.manifest.reset)
          _ (set anvil.*verified-laws* [])
          _ (set anvil.*verified-fns* [])
+         _ (set anvil.*defverified-eqs* [])
          _ (set anvil.*datatypes* (anvil.default-datatypes))
          _ (set anvil.*unfoldable* [])
          \\ 1. Load source: executes defdata, defverified, anvil.fuzz-law, and anvil.verify-law!
@@ -730,6 +735,7 @@
          T1 (get-time run)
          \\ 2. Supercompile / Futamura-specialize target functions (auto-discovered if omitted)
          EffectiveTargets (if (empty? Targets) (anvil.discover-targets Entry) Targets)
+         _ (anvil.bundle.capture-specs EffectiveTargets)
          T2 (get-time run)
          _ (map (fn anvil.supercompile-fn) EffectiveTargets)
          T3 (get-time run)
@@ -747,12 +753,13 @@
                        LoadMs DiscMs ScMs TotMs)
                ok)
          _ (anvil.write-manifest (value anvil.*manifest-path*) "forge" Source Target Entry Closed)
+         _ (anvil.write-buri-bundle (value anvil.*buri-bundle-dir*) Source Entry Closed)
          \\ 3. Scrub prover tables before closed tree-shaking
          _ (anvil.memo.release)
          _ (set thorn.*predicates* [])
-      (if Closed
-          (shen-jit.save-closed Target Entry [[] []])
-          (shen-jit.save-executable Target Entry))))
+      (cases (= Target "/dev/null") ok
+             Closed (shen-jit.save-closed Target Entry [[] []])
+             true (shen-jit.save-executable Target Entry))))
 
 (define anvil.build-verified
   Source Target Entry Targets Closed ->

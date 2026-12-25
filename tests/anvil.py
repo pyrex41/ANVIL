@@ -439,6 +439,136 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     if "failed Tarver (datatype plan) typecheck" not in out:
         raise SystemExit(f"expected Tarver (datatype plan) to reject smuggled axiom, got:\n{out}")
 
+    # 8. Buri proof-carrying bundle for factor.shen (factor-expr, factor-comm, factor-fold).
+    def check_bundle_digests(bundle_dir, src_path):
+        spec_p = bundle_dir / "spec.kl"
+        res_p = bundle_dir / "residual.kl"
+        cert_p = bundle_dir / "certificate.json"
+        for p in (spec_p, res_p, cert_p):
+            if not p.is_file():
+                raise SystemExit(f"missing bundle file: {p}")
+        spec_b = spec_p.read_bytes()
+        res_b = res_p.read_bytes()
+        spec_t = spec_b.decode()
+        res_t = res_b.decode()
+        if "[" in spec_t or "[" in res_t:
+            raise SystemExit(f"expected parenthesized KLambda without '[' in {bundle_dir}:\nspec:\n{spec_t}\nres:\n{res_t}")
+        cert = json.loads(cert_p.read_text())
+        if cert.get("format") != "anvil-buri-bundle-1":
+            raise SystemExit(f"unexpected bundle format: {cert.get('format')!r}")
+        if cert.get("spec_kl_digest") != f"sha256:{hashlib.sha256(spec_b).hexdigest()}":
+            raise SystemExit(f"spec_kl_digest mismatch: {cert.get('spec_kl_digest')!r}")
+        if cert.get("residual_kl_digest") != f"sha256:{hashlib.sha256(res_b).hexdigest()}":
+            raise SystemExit(f"residual_kl_digest mismatch: {cert.get('residual_kl_digest')!r}")
+        expected_src = f"sha256:{hashlib.sha256(src_path.read_bytes()).hexdigest()}"
+        if cert.get("source_digest") != expected_src:
+            raise SystemExit(f"source_digest mismatch: {cert.get('source_digest')!r} != {expected_src!r}")
+        return spec_t, res_t, cert
+
+    factor_bundle = work / "factor-bundle"
+    factor_bundle.mkdir()
+    out = run(cli, "forge", "--buri-bundle", factor_bundle, "--print-kl",
+              factor_src, "-e", "app-main", "-o", "/dev/null",
+              "factor-expr", "factor-comm", "factor-fold", cwd=work)
+    if f"[ANVIL] Wrote Buri bundle {factor_bundle}" not in out:
+        raise SystemExit(f"missing Buri bundle confirmation for factor.shen:\n{out}")
+    spec_text, res_text, cert = check_bundle_digests(factor_bundle, factor_src)
+    for fn in ("factor-expr", "factor-comm", "factor-fold"):
+        if f"(defun {fn} (" not in spec_text or f"(defun {fn} (" not in res_text:
+            raise SystemExit(f"missing {fn} in factor bundle:\nspec:\n{spec_text}\nres:\n{res_text}")
+    if "(+ (* " not in spec_text or "(* " not in res_text or "5" not in res_text:
+        raise SystemExit(f"unexpected factor bundle KLambda:\nspec:\n{spec_text}\nres:\n{res_text}")
+    b_ac = cert.get("b_theory", {}).get("ac", [])
+    if "+" not in b_ac or "*" not in b_ac:
+        raise SystemExit(f"expected + and * in b_theory.ac, got {b_ac!r}")
+    law_names = [law.get("name") for law in cert.get("verified_laws", [])]
+    if "mul-dist" not in law_names:
+        raise SystemExit(f"expected mul-dist in verified_laws, got {law_names!r}")
+    targets = cert.get("targets", [])
+    target_map = {t.get("fn"): t for t in targets}
+    if set(target_map) != {"factor-expr", "factor-comm", "factor-fold"}:
+        raise SystemExit(f"unexpected factor targets: {targets!r}")
+    if not all(t.get("changed") for t in targets):
+        raise SystemExit(f"expected all factor targets changed: {targets!r}")
+    if not target_map["factor-fold"].get("egraph_rewrites"):
+        raise SystemExit(f"expected non-empty egraph_rewrites for factor-fold: {target_map['factor-fold']!r}")
+
+    # 9. Buri proof-carrying bundle for packet.shen (handle-frame, callee closure + defverified_equations).
+    packet_bundle = work / "packet-bundle"
+    packet_bundle.mkdir()
+    out = run(cli, "forge", "--buri-bundle", packet_bundle,
+              packet_src, "-e", "app-main", "-o", "/dev/null", "handle-frame", cwd=work)
+    if f"[ANVIL] Wrote Buri bundle {packet_bundle}" not in out:
+        raise SystemExit(f"missing Buri bundle confirmation for packet.shen:\n{out}")
+    pkt_spec_text, pkt_res_text, pkt_cert = check_bundle_digests(packet_bundle, packet_src)
+    if "(defun rev (" not in pkt_spec_text or "(defun handle-frame (" not in pkt_spec_text:
+        raise SystemExit(f"expected rev and handle-frame in packet spec.kl:\n{pkt_spec_text}")
+    if pkt_spec_text.index("(defun rev (") >= pkt_spec_text.index("(defun handle-frame ("):
+        raise SystemExit(f"expected rev before handle-frame in packet spec.kl:\n{pkt_spec_text}")
+    if "(defun handle-frame (" not in pkt_res_text or "(rev " in pkt_res_text:
+        raise SystemExit(f"expected rev eliminated in packet residual.kl:\n{pkt_res_text}")
+    pkt_laws = [law.get("name") for law in pkt_cert.get("verified_laws", [])]
+    for law in ("rev-append", "rev-involutive"):
+        if law not in pkt_laws:
+            raise SystemExit(f"expected {law} in packet verified_laws, got {pkt_laws!r}")
+    pkt_eqs = pkt_cert.get("defverified_equations", [])
+    if not any(eq.get("fn") == "rev" for eq in pkt_eqs):
+        raise SystemExit(f"expected defverified_equations for rev in packet bundle, got {pkt_eqs!r}")
+
+    # 10. Buri proof-carrying bundle for tree.shen (fast-sum, datatypes + callee closure + defverified_equations).
+    tree_bundle_src = shutil.copy(ROOT / "examples/tree.shen", work / "tree-bundle.shen")
+    tree_bundle = work / "tree-bundle"
+    tree_bundle.mkdir()
+    out = run(cli, "forge", "--buri-bundle", tree_bundle,
+              tree_bundle_src, "-e", "app-main", "-o", "/dev/null", "fast-sum", cwd=work)
+    if f"[ANVIL] Wrote Buri bundle {tree_bundle}" not in out:
+        raise SystemExit(f"missing Buri bundle confirmation for tree.shen:\n{out}")
+    tree_spec_text, tree_res_text, tree_cert = check_bundle_digests(tree_bundle, tree_bundle_src)
+    for callee in ("mirror", "tree-sum"):
+        if f"(defun {callee} (" not in tree_spec_text:
+            raise SystemExit(f"expected {callee} in tree spec.kl:\n{tree_spec_text}")
+        if tree_spec_text.index(f"(defun {callee} (") >= tree_spec_text.index("(defun fast-sum ("):
+            raise SystemExit(f"expected {callee} before fast-sum in tree spec.kl:\n{tree_spec_text}")
+    if "mirror" in tree_res_text or "(tree-sum " not in tree_res_text:
+        raise SystemExit(f"expected mirror eliminated in tree residual.kl:\n{tree_res_text}")
+    tree_dts = [dt.get("name") for dt in tree_cert.get("datatypes", [])]
+    if "tree" not in tree_dts:
+        raise SystemExit(f"expected tree in datatypes, got {tree_dts!r}")
+    tree_eq_fns = {eq.get("fn") for eq in tree_cert.get("defverified_equations", [])}
+    if not {"mirror", "tree-sum"}.issubset(tree_eq_fns):
+        raise SystemExit(f"expected mirror and tree-sum in defverified_equations, got {tree_eq_fns!r}")
+
+    # 11. Buri proof-carrying bundles for futamura.shen (fast-pipeline and run-loop).
+    fast_bundle = work / "futamura-fast-bundle"
+    fast_bundle.mkdir()
+    out = run(cli, "forge", "--buri-bundle", fast_bundle,
+              fut_src, "-e", "app-main", "-o", "/dev/null", "fast-pipeline", cwd=work)
+    if f"[ANVIL] Wrote Buri bundle {fast_bundle}" not in out:
+        raise SystemExit(f"missing Buri bundle confirmation for futamura fast-pipeline:\n{out}")
+    fast_spec_text, fast_res_text, fast_cert = check_bundle_digests(fast_bundle, fut_src)
+    for callee in ("lookup", "scale-add", "run-prog", "fast-pipeline"):
+        if f"(defun {callee} (" not in fast_spec_text:
+            raise SystemExit(f"expected {callee} in fast-pipeline spec.kl:\n{fast_spec_text}")
+    if "run-prog" in fast_res_text or "(defun fast-pipeline (" not in fast_res_text:
+        raise SystemExit(f"expected run-prog eliminated in fast-pipeline residual.kl:\n{fast_res_text}")
+
+    fut_bundle = work / "futamura-bundle"
+    fut_bundle.mkdir()
+    out = run(cli, "forge", "--buri-bundle", fut_bundle,
+              fut_src, "-e", "app-main", "-o", "/dev/null", "run-loop", cwd=work)
+    if f"[ANVIL] Wrote Buri bundle {fut_bundle}" not in out:
+        raise SystemExit(f"missing Buri bundle confirmation for futamura.shen:\n{out}")
+    fut_spec_text, fut_res_text, fut_cert = check_bundle_digests(fut_bundle, fut_src)
+    if "(defun exec-loop (" not in fut_spec_text or "(defun run-loop (" not in fut_spec_text:
+        raise SystemExit(f"expected exec-loop and run-loop in futamura spec.kl:\n{fut_spec_text}")
+    if fut_spec_text.index("(defun exec-loop (") >= fut_spec_text.index("(defun run-loop ("):
+        raise SystemExit(f"expected exec-loop before run-loop in futamura spec.kl:\n{fut_spec_text}")
+    if "exec-loop_spec" not in fut_res_text or "(defun run-loop (" not in fut_res_text:
+        raise SystemExit(f"unexpected futamura residual.kl:\n{fut_res_text}")
+    fut_targets = fut_cert.get("targets", [])
+    if len(fut_targets) != 1 or not fut_targets[0].get("residual_helpers") or not fut_targets[0].get("spec_correspondence"):
+        raise SystemExit(f"expected residual_helpers and spec_correspondence for run-loop: {fut_targets!r}")
+
     # Remove compiler and sources to confirm all forged binaries are truly standalone closed executables.
     cli.unlink()
     packet_src.unlink()
