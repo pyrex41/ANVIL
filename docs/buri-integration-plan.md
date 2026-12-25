@@ -96,9 +96,10 @@ implemented and verified in this repository:
     `atlas/integration/AnvilFactorScript.sml`,
     `atlas/integration/anvil_audit.sml`, `scripts/anvil-hol`, `docs/ANVIL.md`,
     and `Makefile` targets (`anvil-check`, `anvil-test`, `anvil-prove`).
-  - Verified `make -C ../buri anvil-test` (including negative mutation tests)
-    and cross-repo `anvil forge --buri-bundle ...` →
-    `make -C ../buri anvil-check ANVIL_BUNDLE=...` (`PASS`).
+- **Phase 4 Proof-Gated Closed Emission** (`tools/forge-verified.sh`, `tools/anvil-manifest.shen`, `tests/anvil.py`):
+  - Bundles now also emit `entry.kl` + `entry_kl_digest`.
+  - `tools/forge-verified.sh` chains: (1) `anvil forge --buri-bundle ... -o /dev/null`, (2) `make -C ../buri anvil-check` (plus `anvil-prove` when `BURI_PROVE=1`), and (3) a fresh `shen-jit-stlib` process loading **only** `residual.kl` + `entry.kl` and calling `shen-jit.save-closed`.
+  - End-to-end tested in `tests/anvil.py` on `examples/factor.shen` (`expr=49 comm=49 fold=45`).
 
 ### Sample Output (`examples/factor.shen`, `factor-fold`)
 
@@ -312,6 +313,8 @@ proof boundary:
        and `futamura.shen` (`fast-pipeline`).
 5. [ ] **Trace `anvil.sc` rewrites** in `tools/anvil-futamura.shen` where HOL4
        needs proof hints beyond `EVAL_TAC` / `INT_ARITH_TAC`.
-6. [ ] **Proof-gated build target** chaining `anvil forge --buri-bundle ... -o /dev/null`,
-       `make -C ../buri atlas-check atlas-prove`, and a fresh `shen-jit`
-       loader calling `shen-jit.save-closed` on the verified `residual.kl`.
+6. [x] **Proof-gated build target** (`tools/forge-verified.sh`) chaining
+       `anvil forge --buri-bundle ... -o /dev/null`,
+       `make -C ../buri anvil-check` (and `anvil-prove` when `BURI_PROVE=1`),
+       and a fresh `shen-jit-stlib` loader calling `shen-jit.save-closed` on
+       the verified `residual.kl` + `entry.kl`.

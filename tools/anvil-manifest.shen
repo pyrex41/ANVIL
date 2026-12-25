@@ -462,7 +462,7 @@
 
 (define anvil.kl->sexp
   [] -> "()"
-  X -> (anvil.json-str X) where (string? X)
+  X -> (cn (anvil.dq) (cn X (anvil.dq))) where (string? X)
   [H | T] -> (cn "(" (cn (anvil.kl-list->sexp [H | T]) ")"))
   X -> (str X))
 
@@ -576,7 +576,7 @@
                 "}")))
 
 (define anvil.format-certificate
-  Source Entry Closed SpecDigest ResDigest Targets ->
+  Source Entry Closed SpecDigest ResDigest EntryDigest Targets ->
     (let NL (anvil.nl)
          BJson (cn "{" (cn (anvil.json-join
                              [(anvil.json-kv "ac" (anvil.json-array (map (fn anvil.json-str) (value anvil.*ac-ops*))))
@@ -603,6 +603,8 @@
                  (cn "  " (anvil.json-kv "spec_kl_digest" (anvil.json-str SpecDigest)))
                  (cn "  " (anvil.json-kv "residual_kl" (anvil.json-str "residual.kl")))
                  (cn "  " (anvil.json-kv "residual_kl_digest" (anvil.json-str ResDigest)))
+                 (cn "  " (anvil.json-kv "entry_kl" (anvil.json-str "entry.kl")))
+                 (cn "  " (anvil.json-kv "entry_kl_digest" (anvil.json-str EntryDigest)))
                  (cn "  " (anvil.json-kv "b_theory" BJson))
                  (cn "  " (anvil.json-kv "datatypes" DtJson))
                  (cn "  " (anvil.json-kv "defverified" DefvJson))
@@ -620,13 +622,18 @@
                     (if (empty? S) (anvil.bundle-collect-specs Targets) S))
          SpecText (anvil.kl-defs->text SpecDefs)
          ResText (anvil.kl-defs->text (anvil.bundle-collect-residuals Targets))
+         EntryDefs (anvil.collect-defun-kl [Entry])
+         EntryText (anvil.kl-defs->text EntryDefs)
          SpecPath (anvil.path-join Dir "spec.kl")
          ResPath (anvil.path-join Dir "residual.kl")
+         EntryPath (anvil.path-join Dir "entry.kl")
          CertPath (anvil.path-join Dir "certificate.json")
          _ (write-to-file SpecPath SpecText)
          _ (write-to-file ResPath ResText)
+         _ (write-to-file EntryPath EntryText)
          SpecDigest (anvil.str-digest SpecText)
          ResDigest (anvil.str-digest ResText)
-         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest Targets)
+         EntryDigest (anvil.str-digest EntryText)
+         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest Targets)
          _ (write-to-file CertPath CertText)
       (do (output "[ANVIL] Wrote Buri bundle ~A~%" Dir) ok)))

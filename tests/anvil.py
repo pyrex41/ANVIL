@@ -569,6 +569,26 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     if len(fut_targets) != 1 or not fut_targets[0].get("residual_helpers") or not fut_targets[0].get("spec_correspondence"):
         raise SystemExit(f"expected residual_helpers and spec_correspondence for run-loop: {fut_targets!r}")
 
+    # 12. Phase 4: Proof-gated fresh shen-jit-stlib closed-binary emission via tools/forge-verified.sh.
+    entry_path = factor_bundle / "entry.kl"
+    if not entry_path.is_file():
+        raise SystemExit(f"missing entry.kl in {factor_bundle}")
+    entry_bytes = entry_path.read_bytes()
+    if cert.get("entry_kl_digest") != f"sha256:{hashlib.sha256(entry_bytes).hexdigest()}":
+        raise SystemExit(f"entry_kl_digest mismatch: {cert.get('entry_kl_digest')!r}")
+    buri_dir = ROOT.parent / "buri"
+    if buri_dir.is_dir():
+        gated_bundle = work / "gated-factor-bundle"
+        gated_bin = work / "gated-factor-app"
+        out = run("bash", ROOT / "tools/forge-verified.sh",
+                  factor_src, "app-main", gated_bin, gated_bundle,
+                  "factor-expr", "factor-comm", "factor-fold", cwd=work)
+        if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
+            raise SystemExit(f"unexpected forge-verified.sh output:\n{out}")
+        gated_out = run(gated_bin, cwd=work).strip()
+        if gated_out != "expr=49 comm=49 fold=45":
+            raise SystemExit(f"expected gated-factor-app output 'expr=49 comm=49 fold=45', got {gated_out!r}")
+
     # Remove compiler and sources to confirm all forged binaries are truly standalone closed executables.
     cli.unlink()
     packet_src.unlink()
