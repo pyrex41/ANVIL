@@ -87,11 +87,18 @@ implemented and verified in this repository:
     `anvil.*egraph-trace*` via `anvil.bundle.record-target`.
 - **End-to-End Tests** (`tests/anvil.py`):
   - Verified bundle emission, parenthesized KLambda syntax, SHA-256 digests,
-    `b_theory`, `verified_laws`, and `egraph_rewrites` for
-    `examples/factor.shen` (`factor-fold`).
-  - Verified `residual_helpers` and `spec_correspondence` for
-    `examples/futamura.shen` (`run-loop`).
+    `b_theory`, `verified_laws`, `defverified_equations`, callee closure, and
+    `egraph_rewrites` across all 4 ladder examples (`factor.shen`,
+    `packet.shen`, `tree.shen`, `futamura.shen`).
   - Verified with `nix develop --command make test-anvil test-cli` (exit `0`).
+- **Búri Bundle Verifier & HOL4 K14 Replay** (`../buri`):
+  - Added `scripts/anvil-check.py`, `tests/anvil_bundle.py`,
+    `atlas/integration/AnvilFactorScript.sml`,
+    `atlas/integration/anvil_audit.sml`, `scripts/anvil-hol`, `docs/ANVIL.md`,
+    and `Makefile` targets (`anvil-check`, `anvil-test`, `anvil-prove`).
+  - Verified `make -C ../buri anvil-test` (including negative mutation tests)
+    and cross-repo `anvil forge --buri-bundle ...` →
+    `make -C ../buri anvil-check ANVIL_BUNDLE=...` (`PASS`).
 
 ### Sample Output (`examples/factor.shen`, `factor-fold`)
 
