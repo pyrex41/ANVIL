@@ -587,9 +587,20 @@
          Changed (not (= OptBody Body))
          SpecKL [defun F Params Body]
          FinalKL [defun F Params (if Changed OptBody Body)]
+         H1 (if (not (= Opt1 Body))
+                [[sc [defun F Params Body] [defun F Params Opt1]]]
+                [])
+         H2 (if (not (= Opt2 Opt1))
+                [[egraph [defun F Params Opt1] [defun F Params Opt2]]]
+                [])
+         H3 (if (not (= OptBody Opt2))
+                [[sc-post [defun F Params Opt2] [defun F Params OptBody]]]
+                [])
+         Hops (append H1 (append H2 H3))
          _ (anvil.bundle.record-target F Changed SpecKL FinalKL ResDefs
                                        (reverse (value anvil.*spec-cache*))
                                        (value anvil.*egraph-trace*))
+         _ (anvil.bundle.record-hops F Hops)
          _ (anvil.manifest.record-sc F (length ResDefs) Changed)
          _ (if Changed
                (do (anvil.install-kl FinalKL)

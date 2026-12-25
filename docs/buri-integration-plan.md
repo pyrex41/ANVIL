@@ -106,6 +106,10 @@ implemented and verified in this repository:
   - `anvil-check.py` rejects `residual.kl` files that invoke primitives excluded from Búri's `shen-jit` RV64GC verification lane (`eval`, `eval-kl`, `load`, FFI/pointer/thread/mmap/native/wide-buffer primitives).
 - **Phase 6 1-to-Many Candidate Frontier MVP** (`tools/frontier.py`, `tests/anvil.py`):
   - Persistent per-`spec.kl` registry (`registry.json`) evaluating multiple `residual_i.kl` candidates (`anvil-forged`, `spec-baseline`, and arbitrary `--candidate NAME=PATH` proposals) through `anvil-check`, fresh `shen-jit-stlib` emission, differential fast-filtering, `SHEN_JIT_STATS=1` + timing profiling, and Pareto frontier selection.
+- **v2 Upgrades Implemented (`#1`, `#2`, `#6`, `#7`)**:
+  - **#7 Alpha-normalized bundles** (`tools/anvil-manifest.shen`): `anvil.kl-alpha-norm` normalizes bound variables to `V0`, `V1`, ... across `spec.kl`, `residual.kl`, `entry.kl`, `variant-*.kl`, and `cert.kl` (verified byte-for-byte identical across runs and deterministic `frontier.py` cache hits).
+  - **#6 Single-saturation multi-cost extraction** (`tools/anvil-futamura.shen`, `tools/anvil-manifest.shen`, `tools/frontier.py`): `anvil.egraph-extract-profiles` extracts `default`, `size`, `min-alloc`, and `min-mul` from one `egraph.saturate!` call and emits complete `ResDefs` overlay `variant-*.kl` files auto-discovered by `frontier.py`.
+  - **#1 + #2 Canonical `cert.kl` hop chains & Búri `TRANS` replay** (`tools/anvil-futamura.shen`, `tools/anvil-manifest.shen`, `../buri/scripts/anvil-check.py`, `../buri/scripts/anvil-hol`, `../buri/atlas/integration/AnvilFactorScript.sml`): emits `(cert-v1 (target <fn> (hop sc|egraph|sc-post <from> <to>) ...))` + `cert_kl_digest`, adds string-aware `tokenN` (`str_token_ok`), multi-`defun` `formsListN`/`installDefs`/`findDef`, and proves `anvil_factor_hops_ok` / `anvil_factor_hops_equiv` via `hops_chain_equiv`. Verified live with HOL4 K14 on a real 3-target `examples/factor.shen` bundle (`PASS anvil_factor_fold`, `PASS changed residual rejected`).
 
 ### Sample Output (`examples/factor.shen`, `factor-fold`)
 
@@ -340,48 +344,46 @@ loop from single proofs to a reusable, multi-candidate pipeline.
 
 ### Seven Architectural Upgrades
 
-1. **Canonical S-expression certificates (`.cert.kl`) at the HOL4 boundary**:
+1. **[x] Canonical S-expression certificates (`cert.kl`) at the HOL4 boundary** *(implemented: `cert-v1` + `cert_kl_digest` in `tools/anvil-manifest.shen`, checked in `../buri/scripts/anvil-check.py` and parsed in `AnvilFactorScript.sml`)*:
    Replace JSON certificate parsing inside Búri/HOL4 with a canonical
-   parenthesized S-expression certificate (`.cert.kl`) parsed directly by Búri's
+   parenthesized S-expression certificate (`cert.kl`) parsed directly by Búri's
    KLambda parser. Keep JSON strictly for outer-loop `registry.json` and
    telemetry.
-2. **Small hop-by-hop `TRANS` chains (`kl_0 → kl_1 → ... → kl_n`)**:
+2. **[x] Small hop-by-hop `TRANS` chains (`kl_0 → kl_1 → ... → kl_n`)** *(implemented: `sc`/`egraph`/`sc-post` hops in `tools/anvil-futamura.shen`, verified via `hops_chain_equiv` / `anvil_factor_hops_ok` in `AnvilFactorScript.sml`)*:
    Decompose `spec.kl ≡ residual.kl` into small equational hops across
    `anvil.sc`, `egraph`, and cleanup passes. Failures pinpoint the exact
    offending pass, and external or LLM-proposed rewrites plug in cleanly as
    single hops.
-3. **Demote (do not delete) THORN/Maude in `forge`**:
+3. **[ ] Demote (do not delete) THORN/Maude in `forge`**:
    Keep standalone `anvil prove`, `anvil solve`, and `anvil verify` intact,
    but demote THORN/Maude inside `forge` to an untrusted proof-advice oracle
    (e.g., `--untrusted-search` paired with fast `prop` + `egraph/smt`
    filtering) outside the TCB.
-4. **Prove rewrite rules once in Búri**:
+4. **[ ] Prove rewrite rules once in Búri**:
    Key proved HOL4 rule lemmas by canonical `(lhs, rhs)` hash so ANVIL traces
    can replay previously verified rules via `TRANS` and congruence rather than
    re-proving each application from scratch.
-5. **Unified stuttering / bounded-fuel simulation**:
+5. **[ ] Unified stuttering / bounded-fuel simulation**:
    Express equivalence for recursion and Futamura loop folding using a
    stuttering / bounded-fuel simulation relation over Búri's `go` semantics.
    Lockstep step-count equality (`k` steps on both sides) is false because
    specialized residuals take fewer steps than the interpreter.
-6. **Multi-cost extraction from a single e-graph saturation**:
+6. **[x] Multi-cost extraction from a single e-graph saturation** *(implemented: `anvil.egraph-extract-profiles` + `variant-*.kl` overlays in `tools/anvil-futamura.shen`, `tools/anvil-manifest.shen`, `tools/frontier.py`)*:
    Extract multiple candidates (`default`, `size`, `min-alloc`, `min-mul`) from
    one e-graph saturation pass and emit them as `variant-*.kl` proposals into
    `tools/frontier.py`.
-7. **Alpha-normalized content addressing (`V0`, `V1`, ...)**:
+7. **[x] Alpha-normalized content addressing (`V0`, `V1`, ...)** *(implemented: `anvil.kl-alpha-norm` in `tools/anvil-manifest.shen`, tested byte-for-byte in `tests/anvil.py`)*:
    Alpha-normalize bound variables before serializing `spec.kl`, `residual.kl`,
    and `entry.kl` to eliminate `gensym` drift, stabilizing `frontier.py`
    deduplication and HOL4 proof caches.
 
 ### Key Design Catches
 
-1. **String-literal tokenization in Búri (`#1` prerequisite):** Búri's `tokenN`
-   must be extended to tokenize `"..."` string literals before `.cert.kl` can
-   carry names, digests, or metadata through the HOL4 KLambda parser.
-2. **`explain` proof-path extraction in `egraph` (`#4` prerequisite):** Replaying
+1. **[x] String-literal tokenization in Búri (`#1` prerequisite):** *(implemented: string-aware `tokenN` with Shen no-backslash-escape rule + `str_token_ok` in `../buri/scripts/anvil-hol`)*.
+2. **[ ] `explain` proof-path extraction in `egraph` (`#4` prerequisite):** Replaying
    hashed rule lemmas requires `egraph` to export an equational proof path
    (`explain`) rather than only the final extracted term.
-3. **Lockstep `k` is false (`#5` soundness catch):** Interpreter specialization
+3. **[ ] Lockstep `k` is false (`#5` soundness catch):** Interpreter specialization
    intentionally eliminates dispatch and control-flow steps, so simulation in
    Búri's `go` semantics must allow stuttering / differing fuel budgets rather
    than matching step-for-step.

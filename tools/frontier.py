@@ -166,6 +166,13 @@ def main() -> int:
         (cdir / "entry.kl").write_bytes(entry_bytes)
         cert = dict(base_cert)
         cert["residual_kl_digest"] = sha256_prefixed(res_bytes)
+        cert_kl_src = base_bundle / "cert.kl"
+        if name == "anvil-forged" and cert_kl_src.is_file():
+            (cdir / "cert.kl").write_bytes(cert_kl_src.read_bytes())
+        else:
+            cert.pop("cert_kl", None)
+            cert.pop("cert_kl_digest", None)
+            (cdir / "cert.kl").unlink(missing_ok=True)
         (cdir / "certificate.json").write_text(json.dumps(cert, indent=2) + "\n", encoding="utf-8")
 
         rec = {

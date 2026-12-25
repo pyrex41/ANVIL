@@ -12,6 +12,7 @@
 (set anvil.*bundle-targets* [])
 (set anvil.*bundle-spec-defs* [])
 (set anvil.*bundle-variants* [])
+(set anvil.*bundle-hops* [])
 (set anvil.*egraph-trace* [])
 
 (define anvil.manifest.reset
@@ -21,6 +22,7 @@
          (set anvil.*bundle-targets* [])
          (set anvil.*bundle-spec-defs* [])
          (set anvil.*bundle-variants* [])
+         (set anvil.*bundle-hops* [])
          (set anvil.*egraph-trace* [])
          ok))
 
@@ -36,6 +38,10 @@
     (set anvil.*bundle-targets*
          (append (value anvil.*bundle-targets*)
                  [[Fn Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace]])))
+
+(define anvil.bundle.record-hops
+  F Hops ->
+    (set anvil.*bundle-hops* (append (value anvil.*bundle-hops*) [[F Hops]])))
 
 (define anvil.manifest.record-fuzz
   Name Seed Trials ->
@@ -699,8 +705,28 @@
          _ (write-to-file FullPath Text)
       [FileName | (anvil.write-variant-files Dir ResDefs Rest)]))
 
+(define anvil.format-hop-sexp
+  [Pass FromDef ToDef] ->
+    (let FromSexp (anvil.kl->sexp (anvil.kl-alpha-norm FromDef))
+         ToSexp (anvil.kl->sexp (anvil.kl-alpha-norm ToDef))
+      (cn "(hop " (cn (str Pass) (cn " " (cn FromSexp (cn " " (cn ToSexp ")"))))))))
+
+(define anvil.format-target-hops-sexp
+  [F []] -> (cn "(target " (cn (str F) ")"))
+  [F Hops] ->
+    (let NL (anvil.nl)
+         HopStrs (map (/. H (cn "    " (anvil.format-hop-sexp H))) Hops)
+      (cn "(target " (cn (str F) (cn NL (cn (anvil.json-join HopStrs NL) ")"))))))
+
+(define anvil.format-cert-kl
+  [] -> (cn "(cert-v1)" (anvil.nl))
+  TargetHops ->
+    (let NL (anvil.nl)
+         TargetStrs (map (/. T (cn "  " (anvil.format-target-hops-sexp T))) TargetHops)
+      (cn "(cert-v1" (cn NL (cn (anvil.json-join TargetStrs NL) (cn ")" NL))))))
+
 (define anvil.format-certificate
-  Source Entry Closed SpecDigest ResDigest EntryDigest Targets VariantFiles ->
+  Source Entry Closed SpecDigest ResDigest EntryDigest CertKlDigest Targets VariantFiles ->
     (let NL (anvil.nl)
          BJson (cn "{" (cn (anvil.json-join
                              [(anvil.json-kv "ac" (anvil.json-array (map (fn anvil.json-str) (value anvil.*ac-ops*))))
@@ -730,6 +756,8 @@
                  (cn "  " (anvil.json-kv "residual_kl_digest" (anvil.json-str ResDigest)))
                  (cn "  " (anvil.json-kv "entry_kl" (anvil.json-str "entry.kl")))
                  (cn "  " (anvil.json-kv "entry_kl_digest" (anvil.json-str EntryDigest)))
+                 (cn "  " (anvil.json-kv "cert_kl" (anvil.json-str "cert.kl")))
+                 (cn "  " (anvil.json-kv "cert_kl_digest" (anvil.json-str CertKlDigest)))
                  (cn "  " (anvil.json-kv "b_theory" BJson))
                  (cn "  " (anvil.json-kv "datatypes" DtJson))
                  (cn "  " (anvil.json-kv "defverified" DefvJson))
@@ -769,14 +797,18 @@
          SpecPath (anvil.path-join Dir "spec.kl")
          ResPath (anvil.path-join Dir "residual.kl")
          EntryPath (anvil.path-join Dir "entry.kl")
+         CertKlText (anvil.format-cert-kl (value anvil.*bundle-hops*))
+         CertKlPath (anvil.path-join Dir "cert.kl")
          CertPath (anvil.path-join Dir "certificate.json")
          _ (write-to-file SpecPath SpecText)
          _ (write-to-file ResPath ResText)
          _ (write-to-file EntryPath EntryText)
+         _ (write-to-file CertKlPath CertKlText)
          VariantFiles (anvil.write-variant-files Dir ResDefs (value anvil.*bundle-variants*))
          SpecDigest (anvil.str-digest SpecText)
          ResDigest (anvil.str-digest ResText)
          EntryDigest (anvil.str-digest EntryText)
-         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest Targets VariantFiles)
+         CertKlDigest (anvil.str-digest CertKlText)
+         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest CertKlDigest Targets VariantFiles)
          _ (write-to-file CertPath CertText)
       (do (output "[ANVIL] Wrote Buri bundle ~A~%" Dir) ok)))

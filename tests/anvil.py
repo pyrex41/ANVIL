@@ -511,6 +511,16 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         raise SystemExit(f"expected all factor targets changed: {targets!r}")
     if not target_map["factor-fold"].get("egraph_rewrites"):
         raise SystemExit(f"expected non-empty egraph_rewrites for factor-fold: {target_map['factor-fold']!r}")
+    cert_kl_path = factor_bundle / "cert.kl"
+    if not cert_kl_path.is_file():
+        raise SystemExit(f"missing cert.kl in {factor_bundle}")
+    cert_kl_bytes = cert_kl_path.read_bytes()
+    if cert.get("cert_kl_digest") != f"sha256:{hashlib.sha256(cert_kl_bytes).hexdigest()}":
+        raise SystemExit(f"cert_kl_digest mismatch: {cert.get('cert_kl_digest')!r}")
+    cert_kl_text = cert_kl_bytes.decode()
+    for marker in ("(cert-v1", "(target factor-fold", "(hop sc ", "(hop egraph "):
+        if marker not in cert_kl_text:
+            raise SystemExit(f"missing {marker!r} in factor cert.kl:\n{cert_kl_text}")
 
     # 9. Buri proof-carrying bundle for packet.shen (handle-frame, callee closure + defverified_equations).
     packet_bundle = work / "packet-bundle"
