@@ -26,12 +26,12 @@ def sha256_prefixed(data: bytes) -> str:
 def parse_jit_stats(stderr_text: str) -> dict:
     stats = {}
     for key, pat in (
-        ("collections", r"collections[:=]\s*(\d+)"),
-        ("code_objects", r"code[_ ]objects[:=]\s*(\d+)"),
-        ("peak_heap_kb", r"peak[_ ]heap[_ ]kb[:=]\s*(\d+)"),
-        ("native_code_kb", r"native[_ ]code[_ ]kb[:=]\s*(\d+)"),
+        ("collections", r"(\d+) collections"),
+        ("peak_heap_kb", r"peak occupied heap (\d+) KB"),
+        ("native_code_kb", r"native code generated: (\d+) KB"),
+        ("code_objects", r"(\d+) code objects compiled"),
     ):
-        m = re.search(pat, stderr_text, re.IGNORECASE)
+        m = re.search(pat, stderr_text)
         if m:
             stats[key] = int(m.group(1))
     return stats
@@ -74,25 +74,33 @@ def measure_binary(binary: Path, rounds: int) -> tuple[str, dict]:
     return stdout_ref or "", profile
 
 
-def pareto_frontier(candidates: list[dict]) -> list[str]:
-    eligible = [c for c in candidates if c["state"] in ("proof_pending", "proven") and c.get("profile")]
+def _dominates(b: dict, a: dict) -> bool:
+    if a["state"] == "proven" and b["state"] != "proven":
+        return False
+    pb = b["profile"]
+    pa = a["profile"]
+    return (
+        pb["binary_bytes"] <= pa["binary_bytes"]
+        and pb["wall_ms_median"] <= pa["wall_ms_median"]
+        and (
+            pb["binary_bytes"] < pa["binary_bytes"]
+            or pb["wall_ms_median"] < pa["wall_ms_median"]
+        )
+    )
+
+
+def _nondominated(eligible: list[dict]) -> list[str]:
     frontier = []
     for a in eligible:
-        pa = a["profile"]
-        dominated = False
-        for b in eligible:
-            if a["id"] == b["id"]:
-                continue
-            pb = b["profile"]
-            if (pb["binary_bytes"] <= pa["binary_bytes"]
-                    and pb["wall_ms_median"] <= pa["wall_ms_median"]
-                    and (pb["binary_bytes"] < pa["binary_bytes"]
-                         or pb["wall_ms_median"] < pa["wall_ms_median"])):
-                dominated = True
-                break
-        if not dominated:
+        if not any(a["id"] != b["id"] and _dominates(b, a) for b in eligible):
             frontier.append(a["id"])
     return frontier
+
+
+def pareto_frontier(candidates: list[dict]) -> tuple[list[str], list[str]]:
+    proven = [c for c in candidates if c["state"] == "proven" and c.get("profile")]
+    eligible = [c for c in candidates if c["state"] in ("proof_pending", "proven") and c.get("profile")]
+    return _nondominated(proven), _nondominated(eligible)
 
 
 def main() -> int:
@@ -206,13 +214,30 @@ def main() -> int:
 
         records.append(rec)
 
+    reg_path = spec_dir / "registry.json"
+    merged_by_id: dict[str, dict] = {}
+    if reg_path.is_file():
+        existing = json.loads(reg_path.read_text(encoding="utf-8"))
+        for cand in existing.get("candidates", []):
+            merged_by_id[cand["id"]] = cand
+    for rec in records:
+        prev = merged_by_id.get(rec["id"])
+        if (prev and prev.get("state") == "proven"
+                and prev.get("residual_kl_digest") == rec.get("residual_kl_digest")
+                and rec.get("state") == "proof_pending"):
+            rec["state"] = "proven"
+        merged_by_id[rec["id"]] = rec
+    merged_candidates = list(merged_by_id.values())
+
+    proven_frontier, candidate_frontier = pareto_frontier(merged_candidates)
     registry = {
         "spec_kl_digest": spec_digest,
         "entry": args.entry,
-        "candidates": records,
-        "pareto_frontier": pareto_frontier(records),
+        "candidates": merged_candidates,
+        "proven_frontier": proven_frontier,
+        "candidate_frontier": candidate_frontier,
+        "pareto_frontier": proven_frontier if proven_frontier else candidate_frontier,
     }
-    reg_path = spec_dir / "registry.json"
     reg_path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
     print(f"[ANVIL] Wrote frontier registry {reg_path} (frontier={registry['pareto_frontier']})")
     return 0

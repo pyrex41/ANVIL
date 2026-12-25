@@ -460,9 +460,18 @@
 
 \\ --- 4. KLambda S-Expression Serializer & Buri Proof-Carrying Bundle ---
 
+(define anvil.str-has-byte?
+  Str Byte I Len -> false where (>= I Len)
+  Str Byte I Len ->
+    (if (= (shen-jit.u8 Str I) Byte)
+        true
+        (anvil.str-has-byte? Str Byte (+ I 1) Len)))
+
 (define anvil.kl->sexp
   [] -> "()"
-  X -> (cn (anvil.dq) (cn X (anvil.dq))) where (string? X)
+  X -> (if (anvil.str-has-byte? X 34 0 (shen-jit.bytes-length X))
+           (error "[ANVIL] KLambda string literal contains raw quote: ~S" X)
+           (cn (anvil.dq) (cn X (anvil.dq)))) where (string? X)
   [H | T] -> (cn "(" (cn (anvil.kl-list->sexp [H | T]) ")"))
   X -> (str X))
 
@@ -614,15 +623,31 @@
                  (cn "  " (anvil.json-kv "targets" TargetsJson))]
       (cn "{" (cn NL (cn (anvil.json-join Fields (cn "," NL)) (cn NL (cn "}" NL)))))))
 
+(define anvil.exclude-symbols
+  [] _ -> []
+  [X | Xs] Excluded ->
+    (if (element? X Excluded)
+        (anvil.exclude-symbols Xs Excluded)
+        [X | (anvil.exclude-symbols Xs Excluded)]))
+
 (define anvil.write-buri-bundle
   "" _ _ _ -> ok
   Dir Source Entry Closed ->
     (let Targets (value anvil.*bundle-targets*)
+         TargetFns (map (fn hd) Targets)
          SpecDefs (let S (value anvil.*bundle-spec-defs*)
                     (if (empty? S) (anvil.bundle-collect-specs Targets) S))
          SpecText (anvil.kl-defs->text SpecDefs)
-         ResText (anvil.kl-defs->text (anvil.bundle-collect-residuals Targets))
-         EntryDefs (anvil.collect-defun-kl [Entry])
+         ResOrder (if (empty? TargetFns)
+                      []
+                      (hd (tl (anvil.discover-dfs-list TargetFns [[] []]))))
+         ResDefs (let D (anvil.collect-defun-kl ResOrder)
+                   (if (empty? D) (anvil.bundle-collect-residuals Targets) D))
+         ResText (anvil.kl-defs->text ResDefs)
+         EntryOrder (anvil.exclude-symbols
+                      (hd (tl (anvil.discover-dfs-list [Entry] [[] []])))
+                      ResOrder)
+         EntryDefs (anvil.collect-defun-kl EntryOrder)
          EntryText (anvil.kl-defs->text EntryDefs)
          SpecPath (anvil.path-join Dir "spec.kl")
          ResPath (anvil.path-join Dir "residual.kl")

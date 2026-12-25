@@ -589,6 +589,18 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         if gated_out != "expr=49 comm=49 fold=45":
             raise SystemExit(f"expected gated-factor-app output 'expr=49 comm=49 fold=45', got {gated_out!r}")
 
+        # Verify Phase 4 callee closure on tree.shen (explicit target fast-sum calls unforged tree-sum).
+        gated_tree_bundle = work / "gated-tree-bundle"
+        gated_tree_bin = work / "gated-tree-app"
+        out = run("bash", ROOT / "tools/forge-verified.sh",
+                  tree_bundle_src, "app-main", gated_tree_bin, gated_tree_bundle,
+                  "fast-sum", cwd=work)
+        if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
+            raise SystemExit(f"unexpected forge-verified.sh output for tree.shen:\n{out}")
+        gated_tree_out = run(gated_tree_bin, cwd=work).strip()
+        if gated_tree_out != "15":
+            raise SystemExit(f"expected gated-tree-app output '15', got {gated_tree_out!r}")
+
         # 13. Phase 6: 1-to-many candidate frontier registry (valid + baseline + falsified candidate).
         bad_cand = work / "bad-factor.kl"
         bad_cand.write_text(
@@ -610,12 +622,16 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         by_id = {c["id"]: c for c in reg["candidates"]}
         if by_id["anvil-forged"]["state"] != "proof_pending" or not by_id["anvil-forged"]["profile"]:
             raise SystemExit(f"expected anvil-forged proof_pending with profile: {by_id['anvil-forged']}")
+        if not by_id["anvil-forged"]["profile"].get("jit_stats"):
+            raise SystemExit(f"expected non-empty jit_stats in profile: {by_id['anvil-forged']['profile']}")
         if by_id["spec-baseline"]["state"] != "proof_pending":
             raise SystemExit(f"expected spec-baseline proof_pending: {by_id['spec-baseline']}")
         if by_id["broken-zero"]["state"] != "falsified":
             raise SystemExit(f"expected broken-zero falsified: {by_id['broken-zero']}")
         if "broken-zero" in reg["pareto_frontier"] or not reg["pareto_frontier"]:
             raise SystemExit(f"unexpected pareto_frontier: {reg['pareto_frontier']}")
+        if "proven_frontier" not in reg or "candidate_frontier" not in reg:
+            raise SystemExit(f"missing proven_frontier/candidate_frontier in registry: {reg}")
 
     # Remove compiler and sources to confirm all forged binaries are truly standalone closed executables.
     cli.unlink()

@@ -48,7 +48,7 @@ flowchart LR
 | --- | --- |
 | **`contract`** (ground-truth spec) | `spec.kl` + `defdata` / `defverified` laws captured before `anvil.supercompile-fn` runs. |
 | **Candidate implementations** | Multiple `residual_i.kl` bundles emitted by ANVIL (different specialization depths, e-graph cost functions, or external/agent proposals). |
-| **`proven` vs. `proof pending`** | `certificate.json` (advice) gated by Búri (`make atlas-check atlas-prove` in HOL4 K14) before `shen-jit.save-closed` runs. |
+| **`proven` vs. `proof pending`** | `certificate.json` (advice) gated by Búri (`make -C ../buri anvil-check` and `make -C ../buri anvil-prove ANVIL_BUNDLE=...` in HOL4 K14) before `shen-jit.save-closed` runs. |
 | **`generators` & `falsified` / `counterexample`** | `shen-jit` `lib/prop.shen` (edge-biased generators with choice-stream shrinking), `lib/prop/smt.shen`, and `lib/egraph/smt.shen`. |
 | **`objectives` & `performance_frontier`** | `SHEN_JIT_STATS=1` (collections, code objects, peak heap, native code size) and `perf-history/` noise-bounded benchmark runs. |
 
@@ -72,12 +72,14 @@ implemented and verified in this repository:
   - Added `anvil.format-certificate` and `anvil.write-buri-bundle` emitting:
     - `spec.kl`
     - `residual.kl` (residual helpers followed by the rewritten target `defun`)
+    - `entry.kl` (unoptimized entrypoint closure for fresh-process emission)
     - `certificate.json` with `"format": "anvil-buri-bundle-1"`,
       `anvil_version`, `shen_version`, `source`, `source_digest`, `entry`,
       `closed`, `spec_kl`, `spec_kl_digest`, `residual_kl`,
-      `residual_kl_digest`, `b_theory` (`ac`, `assoc`, `comm`), `datatypes`,
-      `defverified`, `verified_laws`, `egraph_rules` (user + structural), and
-      per-target `fn`, `changed`, `spec_kl`, `residual_kl`, `residual_helpers`,
+      `residual_kl_digest`, `entry_kl`, `entry_kl_digest`, `b_theory` (`ac`,
+      `assoc`, `comm`), `datatypes`, `defverified`, `defverified_equations`,
+      `verified_laws`, `egraph_rules` (user + structural), and per-target `fn`,
+      `changed`, `spec_kl`, `residual_kl`, `residual_helpers`,
       `egraph_rewrites`, and `spec_correspondence`.
 - **Rewrite & Correspondence Capture** (`tools/anvil-futamura.shen`):
   - Recorded changed `egraph.simplify` calls inside `anvil.egraph-pass` via
@@ -227,10 +229,10 @@ over raw KLambda bytes:
      witness relation for a coinductive or well-founded simulation lemma in
      HOL4.
 
-> **Environment Note:** `hol` and `Holmake` are not installed on `PATH` in the
-> current local shell. Running `atlas-prove` requires Búri's HOL4 K14 toolchain
-> (`HOL4_ROOT` / `$root/.tools/hol4-k14/bin` and `JIT_ROOT` pointing to Shen/JIT
-> v0.21 as expected by `../buri/scripts/atlas-hol`).
+> **Environment Note:** To restore Búri's locked HOL4 K14 toolchain via its Nix
+> flake, run `../buri/scripts/bootstrap-hol4` (which installs into
+> `../buri/.tools/hol4-k14/bin`). `make -C ../buri anvil-prove` is verified
+> live on Darwin arm64.
 
 ### Phase 4: Gate `shen-jit.save-closed` on Búri Verification
 
@@ -243,11 +245,12 @@ Makefile/Nix orchestrator):
    ```
 2. **Proof gate in Búri**:
    ```sh
-   make -C ../buri atlas-check atlas-prove BUNDLE=_build/bundle
+   make -C ../buri anvil-check ANVIL_BUNDLE=_build/bundle
+   make -C ../buri anvil-prove ANVIL_BUNDLE=_build/bundle
    ```
    Abort immediately if any digest check fails or HOL4 rejects
    `spec.kl ≡ residual.kl`.
-3. **Closed native emission** (only after `atlas-prove` exits `0`):
+3. **Closed native emission** (only after `anvil-prove` exits `0`):
    Invoke a minimal, trusted loader in a **fresh** `shen-jit` process that loads
    only the verified `residual.kl` bytes (plus the unoptimized entrypoint and
    runtime dependencies)—never re-running `anvil`—and calls
@@ -256,9 +259,16 @@ Makefile/Nix orchestrator):
 
 ### Phase 5: Close the Bottom Layer (`shen-jit` → RV64GC)
 
-- Keep ANVIL's emitted `residual.kl` strictly inside the KLambda subset covered
-  by Búri's production `shen-jit` RV64GC verification lane (`docs/SHEN-JIT.md` /
-  `make -C ../buri check-shen-jit`).
+- Keep ANVIL's emitted `residual.kl` and `entry.kl` strictly inside the KLambda
+  subset covered by Búri's production `shen-jit` RV64GC verification lane
+  (`docs/SHEN-JIT.md` / `make -C ../buri check-shen-jit`); `anvil-check.py`
+  enforces this KLambda subset gate on both `residual.kl` and `entry.kl`.
+- **Version Pin Gap:** Búri's RV64GC verification lane is currently pinned to
+  `tizoc/shen-jit v0.6` / Kernel `43.4` (Phase 1 bytecode profile & stage-0
+  `JitLowerRel`), whereas ANVIL's runtime flake pins `shen-jit v0.21` / Kernel
+  `43.9`. Until those pins converge, RV64GC lowering verification applies only
+  up to the `v0.6` / `43.4` semantics, and `anvil-check.py` guards against
+  primitives outside that subset.
 - Any future optimization pass (`anvil-memo`, `anvil-futamura`, new `egraph`
   rules, or agent-proposed rewrites) only has to preserve `spec.kl ≡ residual.kl`
   in HOL4 without expanding the TCB.
