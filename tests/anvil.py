@@ -544,6 +544,16 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     pkt_eqs = pkt_cert.get("defverified_equations", [])
     if not any(eq.get("fn") == "rev" for eq in pkt_eqs):
         raise SystemExit(f"expected defverified_equations for rev in packet bundle, got {pkt_eqs!r}")
+    pkt_cert_kl_path = packet_bundle / "cert.kl"
+    if not pkt_cert_kl_path.is_file():
+        raise SystemExit(f"missing cert.kl in {packet_bundle}")
+    pkt_cert_kl_bytes = pkt_cert_kl_path.read_bytes()
+    if pkt_cert.get("cert_kl_digest") != f"sha256:{hashlib.sha256(pkt_cert_kl_bytes).hexdigest()}":
+        raise SystemExit(f"cert_kl_digest mismatch: {pkt_cert.get('cert_kl_digest')!r}")
+    pkt_cert_kl_text = pkt_cert_kl_bytes.decode()
+    for marker in ("(cert-v1", "(target handle-frame", "(hop sc "):
+        if marker not in pkt_cert_kl_text:
+            raise SystemExit(f"missing {marker!r} in packet cert.kl:\n{pkt_cert_kl_text}")
 
     # 10. Buri proof-carrying bundle for tree.shen (fast-sum, datatypes + callee closure + defverified_equations).
     tree_bundle_src = shutil.copy(ROOT / "examples/tree.shen", work / "tree-bundle.shen")
@@ -615,7 +625,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         out = run("bash", ROOT / "tools/forge-verified.sh",
                   factor_src, "app-main", gated_bin, gated_bundle,
                   "factor-expr", "factor-comm", "factor-fold",
-                  cwd=work, timeout=240, env=factor_env)
+                  cwd=work, timeout=360, env=factor_env)
         if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
             raise SystemExit(f"unexpected forge-verified.sh output:\n{out}")
         if has_hol4:
@@ -626,6 +636,22 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         gated_out = run(gated_bin, cwd=work).strip()
         if gated_out != "expr=49 comm=49 fold=45":
             raise SystemExit(f"expected gated-factor-app output 'expr=49 comm=49 fold=45', got {gated_out!r}")
+
+        # Verify Phase 4 proof-gated closed emission on packet.shen (handle-frame).
+        gated_packet_bundle = work / "gated-packet-bundle"
+        gated_packet_bin = work / "gated-packet-app"
+        out = run("bash", ROOT / "tools/forge-verified.sh",
+                  packet_src, "app-main", gated_packet_bin, gated_packet_bundle,
+                  "handle-frame", cwd=work, timeout=240, env=factor_env)
+        if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
+            raise SystemExit(f"unexpected forge-verified.sh output for packet.shen:\n{out}")
+        if has_hol4:
+            for marker in ("PASS anvil_packet_handle_frame", "PASS changed residual rejected"):
+                if marker not in out:
+                    raise SystemExit(f"missing HOL4 proof marker {marker!r} in packet forge-verified.sh:\n{out}")
+        gated_packet_out = run(gated_packet_bin, cwd=work).strip()
+        if gated_packet_out != "42":
+            raise SystemExit(f"expected gated-packet-app output '42', got {gated_packet_out!r}")
 
         # Verify Phase 4 callee closure on tree.shen (explicit target fast-sum calls unforged tree-sum).
         # BURI_PROVE=0 until AnvilTreeScript.sml lands in Step 3.

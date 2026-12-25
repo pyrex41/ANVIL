@@ -110,6 +110,7 @@ implemented and verified in this repository:
   - **#7 Alpha-normalized bundles** (`tools/anvil-manifest.shen`): `anvil.kl-alpha-norm` normalizes bound variables to `V0`, `V1`, ... across `spec.kl`, `residual.kl`, `entry.kl`, `variant-*.kl`, and `cert.kl` (verified byte-for-byte identical across runs and deterministic `frontier.py` cache hits).
   - **#6 Single-saturation multi-cost extraction** (`tools/anvil-futamura.shen`, `tools/anvil-manifest.shen`, `tools/frontier.py`): `anvil.egraph-extract-profiles` extracts `default`, `size`, `min-alloc`, and `min-mul` from one `egraph.saturate!` call and emits complete `ResDefs` overlay `variant-*.kl` files auto-discovered by `frontier.py`.
   - **#1 + #2 Canonical `cert.kl` hop chains & Búri `TRANS` replay** (`tools/anvil-futamura.shen`, `tools/anvil-manifest.shen`, `../buri/scripts/anvil-check.py`, `../buri/scripts/anvil-hol`, `../buri/atlas/integration/AnvilFactorScript.sml`, `../buri/atlas/integration/anvil_audit.sml`): emits `(cert-v1 (target <fn> (hop sc|egraph|sc-post <from> <to>) ...))` + `cert_kl_digest`, adds string-aware `tokenN` (`str_token_ok`), multi-`defun` `formsListN`/`installDefs`/`findDef`, and universally proves, hop-checks (`hopChain1`/`hopChain3`), and individually mutation-audits **all three** `examples/factor.shen` targets (`anvil_factor_expr` `∀a b c`, `anvil_factor_comm` `∀a b c`, `anvil_factor_fold` `∀x`). `tools/forge-verified.sh` now defaults `BURI_PROVE=1`, and `plan.reload-kb` / `anvil.scan.install` preserve the single-DB guard so `../buri/scripts/check-cost` passes all 3 CoST tasks (`synthetic`, `reverse`, `induction`) live.
+  - **Step 2 (`packet.shen` HOL4 K14 proof-gated emission)**: `examples/packet.shen` (`handle-frame`) is now universally proved in HOL4 K14 (`../buri/atlas/integration/AnvilPacketScript.sml`: `rev` list involution over `sys.kl` `append` + dead-branch elimination for all `EVERY fo_val xs`, audited by `../buri/atlas/integration/anvil_packet_audit.sml` with negative mutation rejection) and gated end-to-end through `BURI_PROVE=1 tools/forge-verified.sh` → `42`.
 
 ### Sample Output (`examples/factor.shen`, `factor-fold`)
 
@@ -220,6 +221,13 @@ over raw KLambda bytes:
      swapping in `(defun atlas.main (x) 0)`) confirming altered `residual.kl`
      is rejected.
 3. **`defdata` / `defverified` Structural Induction (`packet.shen`, `tree.shen`)**:
+   - **`packet.shen` (`handle-frame`) — completed**: universally proved in HOL4
+     K14 (`../buri/atlas/integration/AnvilPacketScript.sml`: `rev` list
+     involution over `sys.kl` `append` + dead-branch elimination for all
+     `EVERY fo_val xs`, audited by
+     `../buri/atlas/integration/anvil_packet_audit.sml` with negative mutation
+     rejection) and gated end-to-end through
+     `BURI_PROVE=1 tools/forge-verified.sh` → `42`.
    - Read `datatypes` and `defverified` equations from `certificate.json` (as
      advice) and generate corresponding HOL4 `Datatype` and recursive
      definitions.
