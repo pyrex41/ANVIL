@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Phase 4 proof-gated closed-binary emission:
 #   1. Untrusted ANVIL emits a proof-carrying bundle (spec.kl, residual.kl, entry.kl, certificate.json).
-#   2. Buri verifies digest integrity (anvil-check) and, when BURI_PROVE=1, HOL4 K14 equivalence (anvil-prove).
+#   2. Buri verifies digest integrity (anvil-check) and, with BURI_PROVE=1 by default
+#      (set BURI_PROVE=0 for check-only mode without HOL4), HOL4 K14 equivalence (anvil-prove).
 #   3. A fresh shen-jit-stlib process loads ONLY residual.kl + entry.kl (never ANVIL/THORN)
 #      and calls shen-jit.save-closed to emit the standalone native binary.
 set -euo pipefail
@@ -30,7 +31,7 @@ mkdir -p "$BUNDLE"
 
 # 2. Proof gate in Buri (abort immediately on any failure).
 make -C "$BURI_DIR" anvil-check ANVIL_BUNDLE="$BUNDLE"
-if [[ "${BURI_PROVE:-0}" == "1" ]]; then
+if [[ "${BURI_PROVE:-1}" == "1" ]]; then
   make -C "$BURI_DIR" anvil-prove ANVIL_BUNDLE="$BUNDLE"
 fi
 

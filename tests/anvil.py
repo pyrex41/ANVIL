@@ -1,6 +1,7 @@
 """End-to-end tests for ANVIL: KBC equational solving, prop shrinking, and Futamura forging."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,9 +10,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(*cmd, cwd, success=True, timeout=60):
+def run(*cmd, cwd, success=True, timeout=60, env=None):
     result = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, timeout=timeout)
+                            stderr=subprocess.STDOUT, text=True, timeout=timeout, env=env)
     if (result.returncode == 0) != success:
         raise SystemExit(f"{cmd} exited {result.returncode}:\n{result.stdout}")
     return result.stdout
@@ -609,21 +610,30 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     if buri_dir.is_dir():
         gated_bundle = work / "gated-factor-bundle"
         gated_bin = work / "gated-factor-app"
+        has_hol4 = (buri_dir / ".tools/hol4-k14/bin/Holmake").is_file() or bool(shutil.which("Holmake"))
+        factor_env = None if has_hol4 else {**os.environ, "BURI_PROVE": "0"}
         out = run("bash", ROOT / "tools/forge-verified.sh",
                   factor_src, "app-main", gated_bin, gated_bundle,
-                  "factor-expr", "factor-comm", "factor-fold", cwd=work)
+                  "factor-expr", "factor-comm", "factor-fold",
+                  cwd=work, timeout=240, env=factor_env)
         if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
             raise SystemExit(f"unexpected forge-verified.sh output:\n{out}")
+        if has_hol4:
+            for marker in ("PASS anvil_factor_expr", "PASS anvil_factor_comm",
+                           "PASS anvil_factor_fold", "PASS changed residual rejected"):
+                if marker not in out:
+                    raise SystemExit(f"missing HOL4 proof marker {marker!r} in forge-verified.sh:\n{out}")
         gated_out = run(gated_bin, cwd=work).strip()
         if gated_out != "expr=49 comm=49 fold=45":
             raise SystemExit(f"expected gated-factor-app output 'expr=49 comm=49 fold=45', got {gated_out!r}")
 
         # Verify Phase 4 callee closure on tree.shen (explicit target fast-sum calls unforged tree-sum).
+        # BURI_PROVE=0 until AnvilTreeScript.sml lands in Step 3.
         gated_tree_bundle = work / "gated-tree-bundle"
         gated_tree_bin = work / "gated-tree-app"
         out = run("bash", ROOT / "tools/forge-verified.sh",
                   tree_bundle_src, "app-main", gated_tree_bin, gated_tree_bundle,
-                  "fast-sum", cwd=work)
+                  "fast-sum", cwd=work, env={**os.environ, "BURI_PROVE": "0"})
         if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
             raise SystemExit(f"unexpected forge-verified.sh output for tree.shen:\n{out}")
         gated_tree_out = run(gated_tree_bin, cwd=work).strip()

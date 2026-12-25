@@ -975,8 +975,10 @@
                          (anvil.scan.space Fs 0) []))
                    (set anvil.scan.entries (map (fn anvil.scan.wrap) Fs))
                    (anvil.scan.dispatch Fs)
-                   (set anvil.memo.search (shen-jit.function <-kb))
-                   (eval-kl (protect [defun <-kb [P] [anvil.memo.query P]]))) skip))
+                   (if (trap-error (do (value anvil.memo.search) true) (/. E false))
+                       skip
+                       (do (set anvil.memo.search (shen-jit.function <-kb))
+                           (eval-kl (protect [defun <-kb [P] [anvil.memo.query P]]))))) skip))
 
 (define anvil.scan.current?
   [F N Form | Entry] ->

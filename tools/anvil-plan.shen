@@ -32,12 +32,11 @@
                 Axioms
                 (map (fn thorn.desugar) Axioms)))
 
-\\ Reset anvil's single-DB flag so repeated (kb-> ...) calls continue
-\\ cleanly across lemma chains without leaking stale predicates.
+\\ Keep anvil.memo's single-database guard active across reloads so consecutive
+\\ slices never re-wrap <-kb in anvil.memo.query.
 (define plan.reload-kb
   Axioms ->
     (let Prepared (plan.prepare-axioms Axioms)
-         _ (trap-error (set anvil.memo.loaded false) (/. E false))
          _ (set thorn.*predicates* [thorn.eq])
          Res (kb-> Prepared)
          _ (set thorn.*rewrite?* (value plan.*rewrite?*))
