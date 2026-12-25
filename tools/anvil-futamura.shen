@@ -10,6 +10,8 @@
 (set anvil.*residual-defs* [])
 (set anvil.*spec-cache* [])
 (set anvil.*sc-fuel* 256)
+(set anvil.*last-egraph-alts* [])
+(set anvil.*bundle-variants* [])
 
 (define anvil.allow-unfold
   Fns -> (set anvil.*unfoldable* (union Fns (value anvil.*unfoldable*))))
@@ -405,6 +407,28 @@
                      true 12)
       (+ Base (anvil.kl-sum-costs Costs 0))))
 
+(define anvil.kl-cost-size
+  _ [] -> 1
+  _ Costs -> (+ 1 (anvil.kl-sum-costs Costs 0)))
+
+(define anvil.kl-cost-min-alloc
+  _ [] -> 1
+  Op Costs ->
+    (let Base (cases (element? Op [+ - and or not = < > <= >= hd tl cons? empty?]) 1
+                     (element? Op [* /]) 4
+                     (element? Op [cons append absvector]) 50
+                     true 8)
+      (+ Base (anvil.kl-sum-costs Costs 0))))
+
+(define anvil.kl-cost-min-mul
+  _ [] -> 1
+  Op Costs ->
+    (let Base (cases (element? Op [+ - and or not = < > <= >= hd tl cons? empty?]) 1
+                     (element? Op [* /]) 20
+                     (element? Op [cons append absvector]) 10
+                     true 12)
+      (+ Base (anvil.kl-sum-costs Costs 0))))
+
 (define anvil.pure-op?
   Op -> (or (element? Op [+ - * = < > <= >= not cons cons? empty?
                           number? string? symbol? boolean? append])
@@ -420,35 +444,118 @@
 (define anvil.egraph-pure-expr?
   Expr -> (anvil.pure-expr? Expr))
 
-(define anvil.egraph-pass
-  [protect X] _ -> [protect X]
-  [if C T E] Rules -> [if (anvil.egraph-pass C Rules)
-                          (anvil.egraph-pass T Rules)
-                          (anvil.egraph-pass E Rules)]
-  [let X Val Body] Rules -> [let X (anvil.egraph-pass Val Rules)
-                                   (anvil.egraph-pass Body Rules)]
-  [lambda X Body] Rules -> [lambda X (anvil.egraph-pass Body Rules)]
-  [do A B] Rules -> [do (anvil.egraph-pass A Rules) (anvil.egraph-pass B Rules)]
-  [and A B] Rules -> [and (anvil.egraph-pass A Rules) (anvil.egraph-pass B Rules)]
-  [or A B] Rules -> [or (anvil.egraph-pass A Rules) (anvil.egraph-pass B Rules)]
-  [freeze Body] Rules -> [freeze (anvil.egraph-pass Body Rules)]
+(define anvil.egraph-extract-profiles
   Expr Rules ->
-    (let Opt (egraph.simplify Expr Rules 6 1000 (fn anvil.kl-cost))
-         _ (if (not (= Opt Expr))
-               (anvil.bundle.record-egraph-rewrite Expr Opt)
+    (let G (egraph.new)
+         Root (egraph.add G Expr)
+         _ (egraph.saturate! G Rules 6 1000)
+         Default (egraph.extract G Root (fn anvil.kl-cost))
+         Size (egraph.extract G Root (fn anvil.kl-cost-size))
+         MinAlloc (egraph.extract G Root (fn anvil.kl-cost-min-alloc))
+         MinMul (egraph.extract G Root (fn anvil.kl-cost-min-mul))
+      [Default [["size" Size] ["min-alloc" MinAlloc] ["min-mul" MinMul]]]))
+
+(define anvil.egraph-wrap
+  Op ArgsResults ->
+    [[Op | (map (fn hd) ArgsResults)]
+     [Op | (map (/. R (hd (tl R))) ArgsResults)]
+     [Op | (map (/. R (hd (tl (tl R)))) ArgsResults)]
+     [Op | (map (/. R (hd (tl (tl (tl R))))) ArgsResults)]])
+
+(define anvil.egraph-pass-all
+  [protect X] _ -> [[protect X] [protect X] [protect X] [protect X]]
+  [if C T E] Rules ->
+    (anvil.egraph-wrap if [(anvil.egraph-pass-all C Rules)
+                           (anvil.egraph-pass-all T Rules)
+                           (anvil.egraph-pass-all E Rules)])
+  [let X Val Body] Rules ->
+    (anvil.egraph-wrap let [[X X X X]
+                            (anvil.egraph-pass-all Val Rules)
+                            (anvil.egraph-pass-all Body Rules)])
+  [lambda X Body] Rules ->
+    (anvil.egraph-wrap lambda [[X X X X]
+                               (anvil.egraph-pass-all Body Rules)])
+  [do A B] Rules ->
+    (anvil.egraph-wrap do [(anvil.egraph-pass-all A Rules)
+                           (anvil.egraph-pass-all B Rules)])
+  [and A B] Rules ->
+    (anvil.egraph-wrap and [(anvil.egraph-pass-all A Rules)
+                            (anvil.egraph-pass-all B Rules)])
+  [or A B] Rules ->
+    (anvil.egraph-wrap or [(anvil.egraph-pass-all A Rules)
+                           (anvil.egraph-pass-all B Rules)])
+  [freeze Body] Rules ->
+    (anvil.egraph-wrap freeze [(anvil.egraph-pass-all Body Rules)])
+  Expr Rules ->
+    (let Res (anvil.egraph-extract-profiles Expr Rules)
+         Default (hd Res)
+         Alts (hd (tl Res))
+         Size (hd (tl (assoc "size" Alts)))
+         MinAlloc (hd (tl (assoc "min-alloc" Alts)))
+         MinMul (hd (tl (assoc "min-mul" Alts)))
+         _ (if (not (= Default Expr))
+               (anvil.bundle.record-egraph-rewrite Expr Default)
                skip)
-      Opt)
+      [Default Size MinAlloc MinMul])
     where (and (cons? Expr) (anvil.egraph-pure-expr? Expr))
-  [Op | Args] Rules -> [Op | (map (/. A (anvil.egraph-pass A Rules)) Args)]
-  Expr _ -> Expr)
+  [Op | Args] Rules ->
+    (anvil.egraph-wrap Op (map (/. A (anvil.egraph-pass-all A Rules)) Args))
+  Expr _ -> [Expr Expr Expr Expr])
+
+(define anvil.egraph-pass
+  Expr Rules -> (hd (anvil.egraph-pass-all Expr Rules)))
 
 (define anvil.egraph-optimize
   Expr ->
     (let UserRules (value anvil.*egraph-rules*)
       (if (empty? UserRules)
-          Expr
+          (do (set anvil.*last-egraph-alts* [])
+              Expr)
           (let Rules (append UserRules (anvil.structural-egraph-rules))
-            (anvil.egraph-pass Expr Rules)))))
+               All (anvil.egraph-pass-all Expr Rules)
+               Default (hd All)
+               Size (hd (tl All))
+               MinAlloc (hd (tl (tl All)))
+               MinMul (hd (tl (tl (tl All))))
+               _ (set anvil.*last-egraph-alts*
+                      [["size" Size] ["min-alloc" MinAlloc] ["min-mul" MinMul]])
+            Default))))
+
+(define anvil.egraph-optimize-variants
+  Expr ->
+    (let UserRules (value anvil.*egraph-rules*)
+      (if (empty? UserRules)
+          [["size" Expr] ["min-alloc" Expr] ["min-mul" Expr]]
+          (let Rules (append UserRules (anvil.structural-egraph-rules))
+               All (anvil.egraph-pass-all Expr Rules)
+               Size (hd (tl All))
+               MinAlloc (hd (tl (tl All)))
+               MinMul (hd (tl (tl (tl All))))
+            [["size" Size] ["min-alloc" MinAlloc] ["min-mul" MinMul]]))))
+
+(define anvil.bundle.merge-variant
+  ProfileName Def [] -> [[ProfileName [Def]]]
+  ProfileName Def [[ProfileName Defs] | Rest] ->
+    [[ProfileName (append Defs [Def])] | Rest]
+  ProfileName Def [Entry | Rest] ->
+    [Entry | (anvil.bundle.merge-variant ProfileName Def Rest)])
+
+(define anvil.bundle.record-variant
+  ProfileName Def ->
+    (set anvil.*bundle-variants*
+         (anvil.bundle.merge-variant ProfileName Def (value anvil.*bundle-variants*))))
+
+(define anvil.record-egraph-variants
+  _ _ _ _ _ _ [] -> skip
+  F Params Body Opt1 Opt2 OptBody [[ProfileName AltExpr] | Rest] ->
+    (let AltOptBody (if (or (= AltExpr Opt1) (= AltExpr Opt2))
+                        OptBody
+                        (anvil.sc (value anvil.*sc-fuel*) AltExpr [] [] Params))
+         _ (if (and (not (= AltOptBody OptBody))
+                    (not (= AltOptBody Body)))
+               (anvil.bundle.record-variant ProfileName [defun F Params AltOptBody])
+               skip)
+      (anvil.record-egraph-variants F Params Body Opt1 Opt2 OptBody Rest)))
 
 (define anvil.optimize-residual
   [defun F Params Body] ->
@@ -466,12 +573,15 @@
   [defun F Params Body] ->
     (let _ (set anvil.*residual-defs* [])
          _ (set anvil.*spec-cache* [])
+         _ (set anvil.*last-egraph-alts* [])
          _ (anvil.bundle.reset-egraph-trace)
          Opt1 (anvil.sc (value anvil.*sc-fuel*) Body [] [] Params)
          Opt2 (anvil.egraph-optimize Opt1)
+         Alts (value anvil.*last-egraph-alts*)
          OptBody (if (= Opt2 Opt1)
                      Opt1
                      (anvil.sc (value anvil.*sc-fuel*) Opt2 [] [] Params))
+         _ (anvil.record-egraph-variants F Params Body Opt1 Opt2 OptBody Alts)
          ResDefs (map (fn anvil.optimize-residual) (reverse (value anvil.*residual-defs*)))
          _ (map (fn anvil.install-kl) ResDefs)
          Changed (not (= OptBody Body))

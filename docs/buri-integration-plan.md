@@ -329,3 +329,59 @@ proof boundary:
        `make -C ../buri anvil-check` (and `anvil-prove` when `BURI_PROVE=1`),
        and a fresh `shen-jit-stlib` loader calling `shen-jit.save-closed` on
        the verified `residual.kl` + `entry.kl`.
+
+---
+
+## 5. v2 Architecture Simplifications & Next Horizon
+
+Once the v1 bundle contract and `factor-fold` HOL4 proof are in place, the
+following seven upgrades simplify the ANVIL → Búri boundary and scale the outer
+loop from single proofs to a reusable, multi-candidate pipeline.
+
+### Seven Architectural Upgrades
+
+1. **Canonical S-expression certificates (`.cert.kl`) at the HOL4 boundary**:
+   Replace JSON certificate parsing inside Búri/HOL4 with a canonical
+   parenthesized S-expression certificate (`.cert.kl`) parsed directly by Búri's
+   KLambda parser. Keep JSON strictly for outer-loop `registry.json` and
+   telemetry.
+2. **Small hop-by-hop `TRANS` chains (`kl_0 → kl_1 → ... → kl_n`)**:
+   Decompose `spec.kl ≡ residual.kl` into small equational hops across
+   `anvil.sc`, `egraph`, and cleanup passes. Failures pinpoint the exact
+   offending pass, and external or LLM-proposed rewrites plug in cleanly as
+   single hops.
+3. **Demote (do not delete) THORN/Maude in `forge`**:
+   Keep standalone `anvil prove`, `anvil solve`, and `anvil verify` intact,
+   but demote THORN/Maude inside `forge` to an untrusted proof-advice oracle
+   (e.g., `--untrusted-search` paired with fast `prop` + `egraph/smt`
+   filtering) outside the TCB.
+4. **Prove rewrite rules once in Búri**:
+   Key proved HOL4 rule lemmas by canonical `(lhs, rhs)` hash so ANVIL traces
+   can replay previously verified rules via `TRANS` and congruence rather than
+   re-proving each application from scratch.
+5. **Unified stuttering / bounded-fuel simulation**:
+   Express equivalence for recursion and Futamura loop folding using a
+   stuttering / bounded-fuel simulation relation over Búri's `go` semantics.
+   Lockstep step-count equality (`k` steps on both sides) is false because
+   specialized residuals take fewer steps than the interpreter.
+6. **Multi-cost extraction from a single e-graph saturation**:
+   Extract multiple candidates (`default`, `size`, `min-alloc`, `min-mul`) from
+   one e-graph saturation pass and emit them as `variant-*.kl` proposals into
+   `tools/frontier.py`.
+7. **Alpha-normalized content addressing (`V0`, `V1`, ...)**:
+   Alpha-normalize bound variables before serializing `spec.kl`, `residual.kl`,
+   and `entry.kl` to eliminate `gensym` drift, stabilizing `frontier.py`
+   deduplication and HOL4 proof caches.
+
+### Key Design Catches
+
+1. **String-literal tokenization in Búri (`#1` prerequisite):** Búri's `tokenN`
+   must be extended to tokenize `"..."` string literals before `.cert.kl` can
+   carry names, digests, or metadata through the HOL4 KLambda parser.
+2. **`explain` proof-path extraction in `egraph` (`#4` prerequisite):** Replaying
+   hashed rule lemmas requires `egraph` to export an equational proof path
+   (`explain`) rather than only the final extracted term.
+3. **Lockstep `k` is false (`#5` soundness catch):** Interpreter specialization
+   intentionally eliminates dispatch and control-flow steps, so simulation in
+   Búri's `go` semantics must allow stuttering / differing fuel budgets rather
+   than matching step-for-step.

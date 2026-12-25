@@ -151,6 +151,8 @@ def main() -> int:
         ("anvil-forged", (base_bundle / "residual.kl").read_bytes()),
         ("spec-baseline", spec_bytes),
     ]
+    for p in sorted(base_bundle.glob("variant-*.kl")):
+        candidate_inputs.append((p.stem, p.read_bytes()))
     for item in args.candidate:
         name, path_str = item.split("=", 1)
         candidate_inputs.append((name, Path(path_str).read_bytes()))

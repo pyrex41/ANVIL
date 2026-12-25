@@ -11,6 +11,7 @@
 (set anvil.*buri-bundle-dir* "")
 (set anvil.*bundle-targets* [])
 (set anvil.*bundle-spec-defs* [])
+(set anvil.*bundle-variants* [])
 (set anvil.*egraph-trace* [])
 
 (define anvil.manifest.reset
@@ -19,6 +20,7 @@
          (set anvil.*profile-log* [])
          (set anvil.*bundle-targets* [])
          (set anvil.*bundle-spec-defs* [])
+         (set anvil.*bundle-variants* [])
          (set anvil.*egraph-trace* [])
          ok))
 
@@ -480,9 +482,100 @@
   [X | Xs] -> (cn (anvil.kl->sexp X) (cn " " (anvil.kl-list->sexp Xs))) where (cons? Xs)
   [X | Y] -> (cn (anvil.kl->sexp X) (cn " . " (anvil.kl->sexp Y))))
 
+(define anvil.alpha-lookup
+  X [] -> X
+  X [[K V] | _] -> V where (= X K)
+  X [_ | Rest] -> (anvil.alpha-lookup X Rest))
+
+(define anvil.alpha-bind-params
+  [] Env Idx -> [[] Env Idx]
+  [P | Ps] Env Idx ->
+    (let NewName (intern (cn "V" (str Idx)))
+         Res (anvil.alpha-bind-params Ps [[P NewName] | Env] (+ Idx 1))
+         Rest (hd Res)
+         Env2 (hd (tl Res))
+         Idx2 (hd (tl (tl Res)))
+      [[NewName | Rest] Env2 Idx2]))
+
+(define anvil.alpha-norm-list
+  [] _ Idx -> [[] Idx]
+  [E | Es] Env Idx ->
+    (let R1 (anvil.alpha-norm-expr E Env Idx)
+         E1 (hd R1)
+         Idx1 (hd (tl R1))
+         R2 (anvil.alpha-norm-list Es Env Idx1)
+         Es1 (hd R2)
+         Idx2 (hd (tl R2))
+      [[E1 | Es1] Idx2]))
+
+(define anvil.alpha-norm-cond
+  [] _ Idx -> [[] Idx]
+  [[Test Body] | Rest] Env Idx ->
+    (let RT (anvil.alpha-norm-expr Test Env Idx)
+         Test1 (hd RT)
+         Idx1 (hd (tl RT))
+         RB (anvil.alpha-norm-expr Body Env Idx1)
+         Body1 (hd RB)
+         Idx2 (hd (tl RB))
+         RR (anvil.alpha-norm-cond Rest Env Idx2)
+         Rest1 (hd RR)
+         Idx3 (hd (tl RR))
+      [[[Test1 Body1] | Rest1] Idx3]))
+
+(define anvil.alpha-norm-expr
+  [protect X] _ Idx -> [[protect X] Idx]
+  [fn F] _ Idx -> [[fn F] Idx]
+  [let X Val Body] Env Idx ->
+    (let RV (anvil.alpha-norm-expr Val Env Idx)
+         Val1 (hd RV)
+         Idx1 (hd (tl RV))
+         NewName (intern (cn "V" (str Idx1)))
+         RB (anvil.alpha-norm-expr Body [[X NewName] | Env] (+ Idx1 1))
+         Body1 (hd RB)
+         Idx2 (hd (tl RB))
+      [[let NewName Val1 Body1] Idx2])
+  [lambda X Body] Env Idx ->
+    (let NewName (intern (cn "V" (str Idx)))
+         RB (anvil.alpha-norm-expr Body [[X NewName] | Env] (+ Idx 1))
+         Body1 (hd RB)
+         Idx1 (hd (tl RB))
+      [[lambda NewName Body1] Idx1])
+  [cond | Clauses] Env Idx ->
+    (let RC (anvil.alpha-norm-cond Clauses Env Idx)
+      [[cond | (hd RC)] (hd (tl RC))])
+  [Op | Args] Env Idx ->
+    (let RO (anvil.alpha-norm-expr Op Env Idx)
+         Op1 (hd RO)
+         Idx1 (hd (tl RO))
+         RA (anvil.alpha-norm-list Args Env Idx1)
+         Args1 (hd RA)
+         Idx2 (hd (tl RA))
+      [[Op1 | Args1] Idx2]) where (cons? Op)
+  [Op | Args] Env Idx ->
+    (let RA (anvil.alpha-norm-list Args Env Idx)
+         Args1 (hd RA)
+         Idx1 (hd (tl RA))
+      [[(anvil.alpha-lookup Op Env) | Args1] Idx1])
+  X Env Idx -> [(anvil.alpha-lookup X Env) Idx] where (symbol? X)
+  X _ Idx -> [X Idx])
+
+(define anvil.kl-alpha-norm
+  [defun F Params Body] ->
+    (let RP (anvil.alpha-bind-params Params [] 0)
+         Params1 (hd RP)
+         Env1 (hd (tl RP))
+         Idx1 (hd (tl (tl RP)))
+         RB (anvil.alpha-norm-expr Body Env1 Idx1)
+         Body1 (hd RB)
+      [defun F Params1 Body1])
+  Form -> Form)
+
 (define anvil.kl-defs->text
   [] -> ""
-  Defs -> (cn (anvil.json-join (map (fn anvil.kl->sexp) Defs) (anvil.nl)) (anvil.nl)))
+  Defs -> (cn (anvil.json-join
+                (map (/. D (anvil.kl->sexp (anvil.kl-alpha-norm D))) Defs)
+                (anvil.nl))
+              (anvil.nl)))
 
 (define anvil.ends-with-slash?
   S -> (let Len (shen-jit.bytes-length S)
@@ -584,8 +677,30 @@
                   ", ")
                 "}")))
 
+(define anvil.find-defun-override
+  _ [] -> []
+  F [[defun F Params Body] | _] -> [[defun F Params Body]]
+  F [_ | Rest] -> (anvil.find-defun-override F Rest))
+
+(define anvil.overlay-defuns
+  [] _ -> []
+  [[defun F Params Body] | Rest] Overrides ->
+    (let Hit (anvil.find-defun-override F Overrides)
+         Def (if (cons? Hit) (hd Hit) [defun F Params Body])
+      [Def | (anvil.overlay-defuns Rest Overrides)])
+  [D | Rest] Overrides -> [D | (anvil.overlay-defuns Rest Overrides)])
+
+(define anvil.write-variant-files
+  _ _ [] -> []
+  Dir ResDefs [[ProfileName DefList] | Rest] ->
+    (let FileName (cn "variant-" (cn ProfileName ".kl"))
+         FullPath (anvil.path-join Dir FileName)
+         Text (anvil.kl-defs->text (anvil.overlay-defuns ResDefs DefList))
+         _ (write-to-file FullPath Text)
+      [FileName | (anvil.write-variant-files Dir ResDefs Rest)]))
+
 (define anvil.format-certificate
-  Source Entry Closed SpecDigest ResDigest EntryDigest Targets ->
+  Source Entry Closed SpecDigest ResDigest EntryDigest Targets VariantFiles ->
     (let NL (anvil.nl)
          BJson (cn "{" (cn (anvil.json-join
                              [(anvil.json-kv "ac" (anvil.json-array (map (fn anvil.json-str) (value anvil.*ac-ops*))))
@@ -600,6 +715,7 @@
          AllRules (append (value anvil.*egraph-rules*) (anvil.structural-egraph-rules))
          RulesJson (anvil.json-array (map (fn anvil.json-egraph-rule-entry) AllRules))
          TargetsJson (anvil.json-array (map (fn anvil.json-bundle-target) Targets))
+         VariantsJson (anvil.json-array (map (fn anvil.json-str) VariantFiles))
          SrcDigest (anvil.file-digest Source)
          Fields [(cn "  " (anvil.json-kv "format" (anvil.json-str "anvil-buri-bundle-1")))
                  (cn "  " (anvil.json-kv "anvil_version" (anvil.json-str (value anvil.*version*))))
@@ -620,7 +736,8 @@
                  (cn "  " (anvil.json-kv "defverified_equations" DefvEqsJson))
                  (cn "  " (anvil.json-kv "verified_laws" LawsJson))
                  (cn "  " (anvil.json-kv "egraph_rules" RulesJson))
-                 (cn "  " (anvil.json-kv "targets" TargetsJson))]
+                 (cn "  " (anvil.json-kv "targets" TargetsJson))
+                 (cn "  " (anvil.json-kv "variants" VariantsJson))]
       (cn "{" (cn NL (cn (anvil.json-join Fields (cn "," NL)) (cn NL (cn "}" NL)))))))
 
 (define anvil.exclude-symbols
@@ -656,9 +773,10 @@
          _ (write-to-file SpecPath SpecText)
          _ (write-to-file ResPath ResText)
          _ (write-to-file EntryPath EntryText)
+         VariantFiles (anvil.write-variant-files Dir ResDefs (value anvil.*bundle-variants*))
          SpecDigest (anvil.str-digest SpecText)
          ResDigest (anvil.str-digest ResText)
          EntryDigest (anvil.str-digest EntryText)
-         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest Targets)
+         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest Targets VariantFiles)
          _ (write-to-file CertPath CertText)
       (do (output "[ANVIL] Wrote Buri bundle ~A~%" Dir) ok)))

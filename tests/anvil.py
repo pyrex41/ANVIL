@@ -478,6 +478,25 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
             raise SystemExit(f"missing {fn} in factor bundle:\nspec:\n{spec_text}\nres:\n{res_text}")
     if "(+ (* " not in spec_text or "(* " not in res_text or "5" not in res_text:
         raise SystemExit(f"unexpected factor bundle KLambda:\nspec:\n{spec_text}\nres:\n{res_text}")
+    if "(defun factor-fold (V0) (+ (* V0 2) (* V0 3)))" not in spec_text:
+        raise SystemExit(f"expected alpha-normalized factor-fold in spec.kl:\n{spec_text}")
+    if "(defun factor-fold (V0) (* 5 V0))" not in res_text:
+        raise SystemExit(f"expected alpha-normalized factor-fold in residual.kl:\n{res_text}")
+    # Verify alpha-normalization determinism across runs (zero gensym drift).
+    factor_bundle_2 = work / "factor-bundle-2"
+    factor_bundle_2.mkdir()
+    run(cli, "forge", "--buri-bundle", factor_bundle_2,
+        factor_src, "-e", "app-main", "-o", "/dev/null",
+        "factor-expr", "factor-comm", "factor-fold", cwd=work)
+    if (factor_bundle / "spec.kl").read_bytes() != (factor_bundle_2 / "spec.kl").read_bytes():
+        raise SystemExit("spec.kl bytes differed across identical runs (alpha-norm non-determinism)")
+    if (factor_bundle / "residual.kl").read_bytes() != (factor_bundle_2 / "residual.kl").read_bytes():
+        raise SystemExit("residual.kl bytes differed across identical runs (alpha-norm non-determinism)")
+    cert2 = json.loads((factor_bundle_2 / "certificate.json").read_text())
+    if cert.get("spec_kl_digest") != cert2.get("spec_kl_digest"):
+        raise SystemExit("spec_kl_digest differed across identical runs")
+    if cert.get("residual_kl_digest") != cert2.get("residual_kl_digest"):
+        raise SystemExit("residual_kl_digest differed across identical runs")
     b_ac = cert.get("b_theory", {}).get("ac", [])
     if "+" not in b_ac or "*" not in b_ac:
         raise SystemExit(f"expected + and * in b_theory.ac, got {b_ac!r}")
@@ -632,6 +651,13 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
             raise SystemExit(f"unexpected pareto_frontier: {reg['pareto_frontier']}")
         if "proven_frontier" not in reg or "candidate_frontier" not in reg:
             raise SystemExit(f"missing proven_frontier/candidate_frontier in registry: {reg}")
+        # Re-run frontier.py on the same store to confirm deterministic spec_key cache hit (still 1 registry.json).
+        run("python3", "-B", ROOT / "tools/frontier.py",
+            factor_src, "-e", "app-main", "--store", frontier_store,
+            "--rounds", "2", "factor-expr", "factor-comm", "factor-fold", cwd=work)
+        reg_files_after = list(frontier_store.glob("*/registry.json"))
+        if len(reg_files_after) != 1:
+            raise SystemExit(f"expected deterministic cache hit (1 registry.json), found {reg_files_after}")
 
     # Remove compiler and sources to confirm all forged binaries are truly standalone closed executables.
     cli.unlink()
