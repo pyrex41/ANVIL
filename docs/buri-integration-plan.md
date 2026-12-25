@@ -100,6 +100,10 @@ implemented and verified in this repository:
   - Bundles now also emit `entry.kl` + `entry_kl_digest`.
   - `tools/forge-verified.sh` chains: (1) `anvil forge --buri-bundle ... -o /dev/null`, (2) `make -C ../buri anvil-check` (plus `anvil-prove` when `BURI_PROVE=1`), and (3) a fresh `shen-jit-stlib` process loading **only** `residual.kl` + `entry.kl` and calling `shen-jit.save-closed`.
   - End-to-end tested in `tests/anvil.py` on `examples/factor.shen` (`expr=49 comm=49 fold=45`).
+- **Phase 5 RV64GC Subset Gate** (`../buri/scripts/anvil-check.py`, `../buri/tests/anvil_bundle.py`):
+  - `anvil-check.py` rejects `residual.kl` files that invoke primitives excluded from Búri's `shen-jit` RV64GC verification lane (`eval`, `eval-kl`, `load`, FFI/pointer/thread/mmap/native/wide-buffer primitives).
+- **Phase 6 1-to-Many Candidate Frontier MVP** (`tools/frontier.py`, `tests/anvil.py`):
+  - Persistent per-`spec.kl` registry (`registry.json`) evaluating multiple `residual_i.kl` candidates (`anvil-forged`, `spec-baseline`, and arbitrary `--candidate NAME=PATH` proposals) through `anvil-check`, fresh `shen-jit-stlib` emission, differential fast-filtering, `SHEN_JIT_STATS=1` + timing profiling, and Pareto frontier selection.
 
 ### Sample Output (`examples/factor.shen`, `factor-fold`)
 

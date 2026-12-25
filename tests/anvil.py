@@ -589,6 +589,34 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         if gated_out != "expr=49 comm=49 fold=45":
             raise SystemExit(f"expected gated-factor-app output 'expr=49 comm=49 fold=45', got {gated_out!r}")
 
+        # 13. Phase 6: 1-to-many candidate frontier registry (valid + baseline + falsified candidate).
+        bad_cand = work / "bad-factor.kl"
+        bad_cand.write_text(
+            "(defun factor-expr (A B C) 0)\n"
+            "(defun factor-comm (A B C) 0)\n"
+            "(defun factor-fold (X) 0)\n"
+        )
+        frontier_store = work / "frontier-store"
+        out = run("python3", "-B", ROOT / "tools/frontier.py",
+                  factor_src, "-e", "app-main", "--store", frontier_store,
+                  "--candidate", f"broken-zero={bad_cand}", "--rounds", "2",
+                  "factor-expr", "factor-comm", "factor-fold", cwd=work)
+        if "[ANVIL] Wrote frontier registry " not in out:
+            raise SystemExit(f"unexpected frontier.py output:\n{out}")
+        reg_files = list(frontier_store.glob("*/registry.json"))
+        if len(reg_files) != 1:
+            raise SystemExit(f"expected 1 registry.json in {frontier_store}, found {reg_files}")
+        reg = json.loads(reg_files[0].read_text())
+        by_id = {c["id"]: c for c in reg["candidates"]}
+        if by_id["anvil-forged"]["state"] != "proof_pending" or not by_id["anvil-forged"]["profile"]:
+            raise SystemExit(f"expected anvil-forged proof_pending with profile: {by_id['anvil-forged']}")
+        if by_id["spec-baseline"]["state"] != "proof_pending":
+            raise SystemExit(f"expected spec-baseline proof_pending: {by_id['spec-baseline']}")
+        if by_id["broken-zero"]["state"] != "falsified":
+            raise SystemExit(f"expected broken-zero falsified: {by_id['broken-zero']}")
+        if "broken-zero" in reg["pareto_frontier"] or not reg["pareto_frontier"]:
+            raise SystemExit(f"unexpected pareto_frontier: {reg['pareto_frontier']}")
+
     # Remove compiler and sources to confirm all forged binaries are truly standalone closed executables.
     cli.unlink()
     packet_src.unlink()
