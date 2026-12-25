@@ -303,11 +303,8 @@ proof boundary:
 
 ## 4. Immediate Next Milestone Checklist
 
-1. [ ] **HOL4 K14 proof for `factor-fold`** in `../buri` alongside
-       `atlas/integration/AtlasAffineScript.sml` using the `anvil-buri-bundle-1`
-       format emitted by `examples/factor.shen`.
-2. [ ] **Negative mutation test** in `../buri` confirming a tampered
-       `residual.kl` or mismatched `certificate.json` digest is rejected.
+1. [x] **HOL4 K14 proof for `factor-fold`** in `../buri` (`atlas/integration/AnvilFactorScript.sml`, `scripts/anvil-hol`, `make -C ../buri anvil-prove`) — verified live with locked Nix flake `hol4-k.14` (`PASS anvil_factor_fold`).
+2. [x] **Negative mutation test** in `../buri` (`atlas/integration/anvil_audit.sml` + `tests/anvil_bundle.py`) — verified live (`PASS changed residual rejected`).
 3. [x] **Close `spec.kl` over user callees** in `tools/anvil-manifest.shen` /
        `tools/anvil-verify.shen` (captured before supercompilation) so
        `packet.shen`, `tree.shen`, and `futamura.shen` bundles are
