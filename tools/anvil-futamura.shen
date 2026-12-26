@@ -444,6 +444,16 @@
 (define anvil.egraph-pure-expr?
   Expr -> (anvil.pure-expr? Expr))
 
+(define anvil.bundle-active?
+  -> (not (= (value anvil.*buri-bundle-dir*) "")))
+
+(define anvil.egraph-extract-default
+  Expr Rules ->
+    (let G (egraph.new)
+         Root (egraph.add G Expr)
+         _ (egraph.saturate! G Rules 6 1000)
+      (egraph.extract G Root (fn anvil.kl-cost))))
+
 (define anvil.egraph-extract-profiles
   Expr Rules ->
     (let G (egraph.new)
@@ -502,8 +512,49 @@
     (anvil.egraph-wrap Op (map (/. A (anvil.egraph-pass-all A Rules)) Args))
   Expr _ -> [Expr Expr Expr Expr])
 
+(define anvil.egraph-pass-default
+  [protect X] _ -> [protect X]
+  [if C T E] Rules ->
+    [if (anvil.egraph-pass-default C Rules)
+        (anvil.egraph-pass-default T Rules)
+        (anvil.egraph-pass-default E Rules)]
+  [let X Val Body] Rules ->
+    [let X (anvil.egraph-pass-default Val Rules)
+           (anvil.egraph-pass-default Body Rules)]
+  [lambda X Body] Rules ->
+    [lambda X (anvil.egraph-pass-default Body Rules)]
+  [do A B] Rules ->
+    [do (anvil.egraph-pass-default A Rules)
+        (anvil.egraph-pass-default B Rules)]
+  [and A B] Rules ->
+    [and (anvil.egraph-pass-default A Rules)
+         (anvil.egraph-pass-default B Rules)]
+  [or A B] Rules ->
+    [or (anvil.egraph-pass-default A Rules)
+        (anvil.egraph-pass-default B Rules)]
+  [freeze Body] Rules ->
+    [freeze (anvil.egraph-pass-default Body Rules)]
+  Expr Rules ->
+    (let Default (anvil.egraph-extract-default Expr Rules)
+         _ (if (not (= Default Expr))
+               (anvil.bundle.record-egraph-rewrite Expr Default)
+               skip)
+      Default)
+    where (and (cons? Expr) (anvil.egraph-pure-expr? Expr))
+  [Op | Args] Rules ->
+    [Op | (map (/. A (anvil.egraph-pass-default A Rules)) Args)]
+  Expr _ -> Expr)
+
 (define anvil.egraph-pass
-  Expr Rules -> (hd (anvil.egraph-pass-all Expr Rules)))
+  Expr Rules -> (anvil.egraph-pass-default Expr Rules))
+
+(define anvil.egraph-optimize-default
+  Expr ->
+    (let UserRules (value anvil.*egraph-rules*)
+      (if (empty? UserRules)
+          Expr
+          (anvil.egraph-pass-default Expr
+            (append UserRules (anvil.structural-egraph-rules))))))
 
 (define anvil.egraph-optimize
   Expr ->
@@ -512,14 +563,17 @@
           (do (set anvil.*last-egraph-alts* [])
               Expr)
           (let Rules (append UserRules (anvil.structural-egraph-rules))
-               All (anvil.egraph-pass-all Expr Rules)
-               Default (hd All)
-               Size (hd (tl All))
-               MinAlloc (hd (tl (tl All)))
-               MinMul (hd (tl (tl (tl All))))
-               _ (set anvil.*last-egraph-alts*
-                      [["size" Size] ["min-alloc" MinAlloc] ["min-mul" MinMul]])
-            Default))))
+            (if (anvil.bundle-active?)
+                (let All (anvil.egraph-pass-all Expr Rules)
+                     Default (hd All)
+                     Size (hd (tl All))
+                     MinAlloc (hd (tl (tl All)))
+                     MinMul (hd (tl (tl (tl All))))
+                     _ (set anvil.*last-egraph-alts*
+                            [["size" Size] ["min-alloc" MinAlloc] ["min-mul" MinMul]])
+                  Default)
+                (do (set anvil.*last-egraph-alts* [])
+                    (anvil.egraph-pass-default Expr Rules)))))))
 
 (define anvil.egraph-optimize-variants
   Expr ->
@@ -559,8 +613,12 @@
 
 (define anvil.optimize-residual
   [defun F Params Body] ->
-    (let Opt (anvil.egraph-optimize Body)
+    (let SavedTrace (value anvil.*egraph-trace*)
+         SavedAlts (value anvil.*last-egraph-alts*)
+         Opt (anvil.egraph-optimize-default Body)
          Final (if (= Opt Body) Body (anvil.sc (value anvil.*sc-fuel*) Opt [] [] Params))
+         _ (set anvil.*egraph-trace* SavedTrace)
+         _ (set anvil.*last-egraph-alts* SavedAlts)
       [defun F Params Final])
   Def -> Def)
 
@@ -599,7 +657,7 @@
          Hops (append H1 (append H2 H3))
          _ (anvil.bundle.record-target F Changed SpecKL FinalKL ResDefs
                                        (reverse (value anvil.*spec-cache*))
-                                       (value anvil.*egraph-trace*))
+                                       (reverse (value anvil.*egraph-trace*)))
          _ (anvil.bundle.record-hops F Hops)
          _ (anvil.manifest.record-sc F (length ResDefs) Changed)
          _ (if Changed

@@ -13,15 +13,15 @@
       shenJitSources = {
         aarch64-darwin = {
           platform = "macos-arm64";
-          sha256 = "56c33d304b8b105a43663a8c1a6b2df69178b974c78989ac2d2b84bf358f8b81";
+          sha256 = "091832577ed3eccd357395756d76bea63859cd9fcd77a3559fc39e4c1b98d762";
         };
         x86_64-linux = {
           platform = "linux-x86_64";
-          sha256 = "29ebcba011f394d48a5640593c1560c660963eb6d5d4c34b07f126dc2566040f";
+          sha256 = "acff204e77a8aed6d09e4a92ccdf52bd7aafaae494f4089532c0235fb0b1ed75";
         };
         aarch64-linux = {
           platform = "linux-arm64";
-          sha256 = "3fb40c986b8457ca655ffe9083f91388006ec600a35ea1487c38f8ef984f106f";
+          sha256 = "4caf9cb40478720d46978c80b26232d49f337488854b02538d1d757ac7106585";
         };
       };
 
@@ -38,7 +38,7 @@
           jitMeta = shenJitSources.${system};
 
           shen-jit-tarball = pkgs.fetchurl {
-            url = "https://github.com/tizoc/shen-jit/releases/download/v0.21/shen-jit-0.21-${jitMeta.platform}.tar.gz";
+            url = "https://github.com/tizoc/shen-jit/releases/download/v0.23/shen-jit-0.23-${jitMeta.platform}.tar.gz";
             inherit (jitMeta) sha256;
           };
 
@@ -48,7 +48,7 @@
 
           shen-jit = pkgs.stdenvNoCC.mkDerivation {
             pname = "shen-jit";
-            version = "0.21";
+            version = "0.23";
             src = shen-jit-tarball;
             dontBuild = true;
             dontStrip = true;

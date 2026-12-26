@@ -31,29 +31,29 @@
 
 (define anvil.bundle.record-egraph-rewrite
   From To ->
-    (set anvil.*egraph-trace* (append (value anvil.*egraph-trace*) [[From To]])))
+    (set anvil.*egraph-trace* [[From To] | (value anvil.*egraph-trace*)]))
 
 (define anvil.bundle.record-target
   Fn Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace ->
     (set anvil.*bundle-targets*
-         (append (value anvil.*bundle-targets*)
-                 [[Fn Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace]])))
+         [[Fn Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace]
+          | (value anvil.*bundle-targets*)]))
 
 (define anvil.bundle.record-hops
   F Hops ->
-    (set anvil.*bundle-hops* (append (value anvil.*bundle-hops*) [[F Hops]])))
+    (set anvil.*bundle-hops* [[F Hops] | (value anvil.*bundle-hops*)]))
 
 (define anvil.manifest.record-fuzz
   Name Seed Trials ->
-    (set anvil.*fuzz-log* (append (value anvil.*fuzz-log*) [[Name Seed Trials]])))
+    (set anvil.*fuzz-log* [[Name Seed Trials] | (value anvil.*fuzz-log*)]))
 
 (define anvil.manifest.record-sc
   Fn ResCount Changed ->
-    (set anvil.*sc-log* (append (value anvil.*sc-log*) [[Fn ResCount Changed]])))
+    (set anvil.*sc-log* [[Fn ResCount Changed] | (value anvil.*sc-log*)]))
 
 (define anvil.manifest.record-phase
   Phase Ms ->
-    (set anvil.*profile-log* (append (value anvil.*profile-log*) [[Phase Ms]])))
+    (set anvil.*profile-log* [[Phase Ms] | (value anvil.*profile-log*)]))
 
 (define anvil.dq -> (n->string 34))
 (define anvil.bs -> (n->string 92))
@@ -406,11 +406,11 @@
 (define anvil.format-manifest
   Mode Source Target Entry Closed ->
     (let NL (anvil.nl)
-         FuzzJson (anvil.json-array (map (fn anvil.json-fuzz-entry) (value anvil.*fuzz-log*)))
+         FuzzJson (anvil.json-array (map (fn anvil.json-fuzz-entry) (reverse (value anvil.*fuzz-log*))))
          DefvJson (anvil.json-array (map (fn anvil.json-str) (reverse (value anvil.*verified-fns*))))
          LawsJson (anvil.json-array (map (/. L (anvil.json-str (hd L))) (reverse (value anvil.*verified-laws*))))
-         ScJson   (anvil.json-array (map (fn anvil.json-sc-entry) (value anvil.*sc-log*)))
-         ProfJson (cn "{" (cn (anvil.json-join (map (fn anvil.json-phase-entry) (value anvil.*profile-log*)) ", ") "}"))
+         ScJson   (anvil.json-array (map (fn anvil.json-sc-entry) (reverse (value anvil.*sc-log*))))
+         ProfJson (cn "{" (cn (anvil.json-join (map (fn anvil.json-phase-entry) (reverse (value anvil.*profile-log*))) ", ") "}"))
          SrcDigest (anvil.file-digest Source)
          Fields   [(cn "  " (anvil.json-kv "anvil_version" (anvil.json-str (value anvil.*version*))))
                    (cn "  " (anvil.json-kv "shen_version" (anvil.json-str (value *version*))))
@@ -736,7 +736,7 @@
                            "}"))
          DtJson (anvil.json-array (map (fn anvil.json-datatype-entry) (value anvil.*datatypes*)))
          DefvJson (anvil.json-array (map (fn anvil.json-str) (reverse (value anvil.*verified-fns*))))
-         DefvEqsJson (anvil.json-array (map (fn anvil.json-defverified-eq) (value anvil.*defverified-eqs*)))
+         DefvEqsJson (anvil.json-array (map (fn anvil.json-defverified-eq) (reverse (value anvil.*defverified-eqs*))))
          LawsJson (anvil.json-array (map (fn anvil.json-law-entry) (reverse (value anvil.*verified-laws*))))
          AllRules (append (value anvil.*egraph-rules*) (anvil.structural-egraph-rules))
          RulesJson (anvil.json-array (map (fn anvil.json-egraph-rule-entry) AllRules))
@@ -778,7 +778,7 @@
 (define anvil.write-buri-bundle
   "" _ _ _ -> ok
   Dir Source Entry Closed ->
-    (let Targets (value anvil.*bundle-targets*)
+    (let Targets (reverse (value anvil.*bundle-targets*))
          TargetFns (map (fn hd) Targets)
          SpecDefs (let S (value anvil.*bundle-spec-defs*)
                     (if (empty? S) (anvil.bundle-collect-specs Targets) S))
@@ -797,7 +797,7 @@
          SpecPath (anvil.path-join Dir "spec.kl")
          ResPath (anvil.path-join Dir "residual.kl")
          EntryPath (anvil.path-join Dir "entry.kl")
-         CertKlText (anvil.format-cert-kl (value anvil.*bundle-hops*))
+         CertKlText (anvil.format-cert-kl (reverse (value anvil.*bundle-hops*)))
          CertKlPath (anvil.path-join Dir "cert.kl")
          CertPath (anvil.path-join Dir "certificate.json")
          _ (write-to-file SpecPath SpecText)

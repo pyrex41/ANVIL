@@ -16,13 +16,13 @@ fetch() {
     mv "$tmp/tree" "$3"
 }
 case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) platform=macos-arm64; hash=56c33d304b8b105a43663a8c1a6b2df69178b974c78989ac2d2b84bf358f8b81 ;;
-    Linux-x86_64) platform=linux-x86_64; hash=29ebcba011f394d48a5640593c1560c660963eb6d5d4c34b07f126dc2566040f ;;
-    Linux-aarch64) platform=linux-arm64; hash=3fb40c986b8457ca655ffe9083f91388006ec600a35ea1487c38f8ef984f106f ;;
+    Darwin-arm64) platform=macos-arm64; hash=091832577ed3eccd357395756d76bea63859cd9fcd77a3559fc39e4c1b98d762 ;;
+    Linux-x86_64) platform=linux-x86_64; hash=acff204e77a8aed6d09e4a92ccdf52bd7aafaae494f4089532c0235fb0b1ed75 ;;
+    Linux-aarch64) platform=linux-arm64; hash=4caf9cb40478720d46978c80b26232d49f337488854b02538d1d757ac7106585 ;;
     *) echo 'No pinned Shen/JIT archive for this system' >&2; exit 1 ;;
 esac
 if [ ! -d .deps/jit ]; then
-    fetch "https://github.com/tizoc/shen-jit/releases/download/v0.21/shen-jit-0.21-$platform.tar.gz" "$hash" .deps/jit
+    fetch "https://github.com/tizoc/shen-jit/releases/download/v0.23/shen-jit-0.23-$platform.tar.gz" "$hash" .deps/jit
 fi
 if [ ! -d .deps/kernel ]; then
     fetch https://github.com/Shen-Language/shen-sources/releases/download/shen-43.9/ShenOSKernel-43.9.tar.gz \

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -203,6 +204,91 @@ def main() -> int:
         bs_forms = frontier.parse_kl_forms('(defun s () "foo\\")')
         assert frontier.format_kl_form(bs_forms[0]) == '(defun s () "foo\\")', bs_forms
         print(f"[PASS] backslash-terminated Shen string tokenized cleanly: {bs_tokens}")
+
+        # Test 9: Deduplicate candidates by residual_kl_digest (skip anvil-check, prop_falsify, emit/bench, anvil-prove).
+        dup_forged = work / "dup-forged.kl"
+        dup_forged.write_bytes((store1 / "_base_bundle" / "residual.kl").read_bytes())
+        dup_broken = work / "dup-broken.kl"
+        dup_broken.write_bytes(broken_plus1.read_bytes())
+
+        prove_log_dedup = work / "prove_dedup.log"
+        check_log_dedup = work / "check_dedup.log"
+        mock_buri_dedup = work / "mock-buri-dedup"
+        mock_buri_dedup.mkdir()
+        (mock_buri_dedup / "Makefile").write_text(
+            "anvil-check:\n"
+            f"\t@echo $(notdir $(ANVIL_BUNDLE)) >> {check_log_dedup}\n"
+            "anvil-prove:\n"
+            f"\t@echo $(notdir $(ANVIL_BUNDLE)) >> {prove_log_dedup}\n",
+            encoding="utf-8",
+        )
+        store_dedup = work / "store_dedup"
+        run_frontier(
+            factor_src, "-e", "app-main", "--store", store_dedup,
+            "--candidate", f"dup-forged={dup_forged}",
+            "--candidate", f"broken-plus1={broken_plus1}",
+            "--candidate", f"dup-broken={dup_broken}",
+            "--rounds", "1",
+            "--prove",
+            "factor-expr", "factor-comm", "factor-fold",
+            env_extra={"BURI_DIR": str(mock_buri_dedup)},
+        )
+        reg_d = json.loads(next(store_dedup.glob("*/registry.json")).read_text(encoding="utf-8"))
+        by_id_d = {c["id"]: c for c in reg_d["candidates"]}
+        proved_d = [line.strip() for line in prove_log_dedup.read_text(encoding="utf-8").splitlines() if line.strip()]
+        checked_d = [line.strip() for line in check_log_dedup.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+        assert by_id_d["anvil-forged"]["dedup_of"] is None, by_id_d["anvil-forged"]
+        assert by_id_d["dup-forged"]["dedup_of"] == "anvil-forged", by_id_d["dup-forged"]
+        assert by_id_d["dup-forged"]["state"] == by_id_d["anvil-forged"]["state"] == "proven", by_id_d["dup-forged"]
+        assert by_id_d["dup-forged"]["profile"] == by_id_d["anvil-forged"]["profile"], (
+            by_id_d["dup-forged"], by_id_d["anvil-forged"]
+        )
+        assert proved_d.count("anvil-forged") == 1, f"expected anvil-forged proved once: {proved_d}"
+        assert "dup-forged" not in proved_d, f"anvil-prove invoked for dup-forged! log={proved_d}"
+        assert "dup-forged" not in checked_d, f"anvil-check invoked for dup-forged! log={checked_d}"
+
+        assert by_id_d["broken-plus1"]["dedup_of"] is None, by_id_d["broken-plus1"]
+        assert by_id_d["dup-broken"]["dedup_of"] == "broken-plus1", by_id_d["dup-broken"]
+        assert by_id_d["dup-broken"]["state"] == "falsified", by_id_d["dup-broken"]
+        assert by_id_d["dup-broken"]["counterexample"] == by_id_d["broken-plus1"]["counterexample"], (
+            by_id_d["dup-broken"], by_id_d["broken-plus1"]
+        )
+        assert by_id_d["dup-broken"]["reason"] == by_id_d["broken-plus1"]["reason"], (
+            by_id_d["dup-broken"], by_id_d["broken-plus1"]
+        )
+        assert "dup-broken" not in proved_d, f"anvil-prove invoked for dup-broken! log={proved_d}"
+        assert "dup-broken" not in checked_d, f"anvil-check invoked for dup-broken! log={checked_d}"
+        assert "dup-broken" not in reg_d["pareto_frontier"], reg_d
+        assert "dup-broken" not in reg_d["candidate_frontier"], reg_d
+
+        # Directly verify prop_falsify is skipped for duplicate candidates (both valid and falsified).
+        prop_called: list[str] = []
+        orig_prop_falsify = frontier.prop_falsify
+
+        def spy_prop_falsify(stlib_arg, spec_arg, res_arg, trials_arg, target_names=None, timeout=30):
+            prop_called.append(Path(res_arg).parent.name)
+            return orig_prop_falsify(stlib_arg, spec_arg, res_arg, trials_arg, target_names=target_names, timeout=timeout)
+
+        store_dedup_spy = work / "store_dedup_spy"
+        argv = [
+            "frontier.py",
+            str(factor_src), "-e", "app-main", "--store", str(store_dedup_spy),
+            "--candidate", f"dup-forged={dup_forged}",
+            "--candidate", f"broken-plus1={broken_plus1}",
+            "--candidate", f"dup-broken={dup_broken}",
+            "--rounds", "1",
+            "--prove",
+            "factor-expr", "factor-comm", "factor-fold",
+        ]
+        with mock.patch.dict(os.environ, {"BURI_DIR": str(mock_buri_dedup)}), \
+             mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(frontier, "prop_falsify", side_effect=spy_prop_falsify):
+            assert frontier.main() == 0
+        assert "anvil-forged" in prop_called and "broken-plus1" in prop_called, prop_called
+        assert "dup-forged" not in prop_called, f"prop_falsify invoked for dup-forged: {prop_called}"
+        assert "dup-broken" not in prop_called, f"prop_falsify invoked for dup-broken: {prop_called}"
+        print(f"[PASS] dedup skipped checks/prop/prove; proved={proved_d} prop_called={prop_called}")
 
     print("[PASS] All tests/frontier_prop.py checks passed.")
     return 0

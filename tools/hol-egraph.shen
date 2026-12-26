@@ -331,3 +331,197 @@
                (hol.alpha-eq? (hol.thm-concl Th) TargetFormula))
           Th
           (error "hol-eg.replay-thorn-trace: trace did not close target formula"))))
+
+\\ --- Verified Linear Arithmetic (LIA) Equality & Certificate Replayer ---
+\\ Inspired by shen-jit's lib/smt-proof.shen sparse sorted linear rows
+\\ ([row Const [[VarName Coeff] ...]]). Every accepted certificate is
+\\ replayed into a kernel-checked theorem via hol.prove-add-comm,
+\\ hol.prove-add-assoc, hol.prove-add-right-zero, and Peano recursion rules.
+
+(define hol-eg.str-lt-chars
+  "" "" -> false
+  "" _  -> true
+  _  "" -> false
+  S1 S2 ->
+    (let C1 (string->n (pos S1 0))
+         C2 (string->n (pos S2 0))
+      (cases (< C1 C2) true
+             (> C1 C2) false
+             true (hol-eg.str-lt-chars (tlstr S1) (tlstr S2)))))
+
+(define hol-eg.var-name-lt?
+  N1 N2 -> (hol-eg.str-lt-chars (str N1) (str N2)))
+
+(define hol-eg.var-lt?
+  [var N1 _] [var N2 _] -> (hol-eg.var-name-lt? N1 N2))
+
+(define hol-eg.lia-term-of-vars
+  [] -> (hol.zero-tm)
+  [V] -> V
+  [V | Rest] -> (hol.mk-add V (hol-eg.lia-term-of-vars Rest)))
+
+(define hol-eg.lia-wrap-suc
+  0 Tm -> Tm
+  K Tm -> (hol.mk-suc (hol-eg.lia-wrap-suc (- K 1) Tm)))
+
+(define hol-eg.lia-wrap-suc-th
+  0 Th -> Th
+  K Th -> (hol.hol-ap-term (hol.suc-tm) (hol-eg.lia-wrap-suc-th (- K 1) Th)))
+
+\\ Prove |- (suc^K T1) + T2 = suc^K (T1 + T2)
+(define hol-eg.lia-peel-left-suc
+  0 T1 T2 -> (hol.r-refl (hol.mk-add T1 T2))
+  K T1 T2 ->
+    (let Inner (hol-eg.lia-wrap-suc (- K 1) T1)
+         S1 (hol.ax-add-suc Inner T2)
+         S2 (hol.hol-ap-term (hol.suc-tm) (hol-eg.lia-peel-left-suc (- K 1) T1 T2))
+      (hol.r-trans S1 S2)))
+
+\\ Prove |- T1 + (suc^K T2) = suc^K (T1 + T2)
+(define hol-eg.lia-peel-right-suc
+  0 T1 T2 -> (hol.r-refl (hol.mk-add T1 T2))
+  K T1 T2 ->
+    (let Inner (hol-eg.lia-wrap-suc (- K 1) T2)
+         S1 (hol.prove-add-right-suc T1 Inner)
+         S2 (hol.hol-ap-term (hol.suc-tm) (hol-eg.lia-peel-right-suc (- K 1) T1 T2))
+      (hol.r-trans S1 S2)))
+
+\\ Insert variable V into sorted list Vars, returning [NewVars Thm]
+\\ where Thm : |- V + term(Vars) = term(NewVars)
+(define hol-eg.lia-insert-var
+  V [] -> [[V] (hol.prove-add-right-zero V)]
+  V [W | Rest] ->
+    (if (or (= V W) (hol-eg.var-lt? V W))
+        [[V | [W | Rest]] (hol.r-refl (hol.mk-add V (hol-eg.lia-term-of-vars [W | Rest])))]
+        (if (empty? Rest)
+            [[W V] (hol.prove-add-comm V W)]
+            (let R (hol-eg.lia-term-of-vars Rest)
+                 Sub (hol-eg.lia-insert-var V Rest)
+                 NewRest (hd Sub)
+                 SubTh (hd (tl Sub))
+                 S1 (hol.hol-sym (hol.prove-add-assoc V W R))
+                 S2 (hol.hol-ap-term-2 (hol.add-tm) (hol.prove-add-comm V W) (hol.r-refl R))
+                 S3 (hol.prove-add-assoc W V R)
+                 S4 (hol.hol-ap-term-2 (hol.add-tm) (hol.r-refl W) SubTh)
+              [[W | NewRest] (hol.r-trans (hol.r-trans (hol.r-trans S1 S2) S3) S4)]))))
+
+\\ Merge two sorted variable lists, returning [Merged Thm]
+\\ where Thm : |- term(Vars1) + term(Vars2) = term(Merged)
+(define hol-eg.lia-add-vars
+  [] Vars2 -> [Vars2 (hol.ax-add-zero (hol-eg.lia-term-of-vars Vars2))]
+  [V] Vars2 -> (hol-eg.lia-insert-var V Vars2)
+  [V | Rest] Vars2 ->
+    (let TRest (hol-eg.lia-term-of-vars Rest)
+         T2 (hol-eg.lia-term-of-vars Vars2)
+         MR (hol-eg.lia-add-vars Rest Vars2)
+         MergedRest (hd MR)
+         MRTh (hd (tl MR))
+         S1 (hol.prove-add-assoc V TRest T2)
+         S2 (hol.hol-ap-term-2 (hol.add-tm) (hol.r-refl V) MRTh)
+         Ins (hol-eg.lia-insert-var V MergedRest)
+         Final (hd Ins)
+         InsTh (hd (tl Ins))
+      [Final (hol.r-trans (hol.r-trans S1 S2) InsTh)]))
+
+(define hol-eg.lia-nat-num?
+  [const 0 nat] -> 0
+  [app [const suc _] Inner] ->
+    (let K (hol-eg.lia-nat-num? Inner)
+      (if (< K 0) -1 (+ K 1)))
+  _ -> -1)
+
+\\ Normalize linear nat term Tm to [K Vars Thm]
+\\ where Thm : |- Tm = suc^K term(Vars)
+(define hol-eg.lia-normalize
+  [const 0 nat] -> [0 [] (hol.r-refl (hol.zero-tm))]
+  [var N nat] -> [0 [[var N nat]] (hol.r-refl [var N nat])]
+  [app [const suc _] A] ->
+    (let NA (hol-eg.lia-normalize A)
+         K (nth 1 NA)
+         Vars (nth 2 NA)
+         ThA (nth 3 NA)
+      [(+ K 1) Vars (hol.hol-ap-term (hol.suc-tm) ThA)])
+  [app [app [const + _] A] B] ->
+    (let NA (hol-eg.lia-normalize A)
+         K1 (nth 1 NA)
+         V1 (nth 2 NA)
+         ThA (nth 3 NA)
+         NB (hol-eg.lia-normalize B)
+         K2 (nth 1 NB)
+         V2 (nth 2 NB)
+         ThB (nth 3 NB)
+         T1 (hol-eg.lia-term-of-vars V1)
+         T2 (hol-eg.lia-term-of-vars V2)
+         S1 (hol.hol-ap-term-2 (hol.add-tm) ThA ThB)
+         S2 (hol-eg.lia-peel-left-suc K1 T1 (hol-eg.lia-wrap-suc K2 T2))
+         S3 (hol-eg.lia-wrap-suc-th K1 (hol-eg.lia-peel-right-suc K2 T1 T2))
+         MV (hol-eg.lia-add-vars V1 V2)
+         Merged (hd MV)
+         MVTh (hd (tl MV))
+         S4 (hol-eg.lia-wrap-suc-th (+ K1 K2) MVTh)
+      [(+ K1 K2) Merged (hol.r-trans (hol.r-trans (hol.r-trans S1 S2) S3) S4)])
+  [app [app [const * _] C] A] ->
+    (let K (hol-eg.lia-nat-num? C)
+      (if (= K 0)
+          [0 [] (hol.ax-mul-zero A)]
+          (if (> K 0)
+              (let Prev (hol-eg.lia-wrap-suc (- K 1) (hol.zero-tm))
+                   S1 (hol.ax-mul-suc Prev A)
+                   Tail (hol-eg.lia-normalize (hol.mk-add A (hol.mk-mul Prev A)))
+                [(nth 1 Tail) (nth 2 Tail) (hol.r-trans S1 (nth 3 Tail))])
+              (error "hol-eg.lia-normalize: unsupported nonlinear multiplication"))))
+  Tm -> (error "hol-eg.lia-normalize: unsupported linear nat term ~S" Tm))
+
+\\ Convert sorted list of [var N nat] into sparse sorted [[N Coeff] ...]
+(define hol-eg.lia-vars-to-row
+  [] -> []
+  [[var N nat] | Rest] ->
+    (let Row (hol-eg.lia-vars-to-row Rest)
+      (if (and (cons? Row) (= (hd (hd Row)) N))
+          [[N (+ (hd (tl (hd Row))) 1)] | (tl Row)]
+          [[N 1] | Row])))
+
+\\ Validate a sparse sorted row [[VarName Coeff] ...] (positive coeffs, strictly ascending names)
+(define hol-eg.valid-lia-row?
+  [] -> true
+  [[N C]] -> (and (symbol? N) (integer? C) (> C 0))
+  [[N1 C1] | [[N2 C2] | Rest]] ->
+    (and (symbol? N1) (integer? C1) (> C1 0)
+         (hol-eg.var-name-lt? N1 N2)
+         (hol-eg.valid-lia-row? [[N2 C2] | Rest]))
+  _ -> false)
+
+\\ Prove linear nat equality Lhs = Rhs and return a sealed kernel theorem |- Lhs = Rhs.
+(define hol-eg.prove-nat-linear-eq
+  LhsExpr RhsExpr ->
+    (let Lhs (hol-eg.kl-to-nat LhsExpr)
+         Rhs (hol-eg.kl-to-nat RhsExpr)
+         NL (hol-eg.lia-normalize Lhs)
+         NR (hol-eg.lia-normalize Rhs)
+      (if (and (= (nth 1 NL) (nth 1 NR))
+               (= (nth 2 NL) (nth 2 NR)))
+          (hol-eg.check-goal-thm (hol.r-trans (nth 3 NL) (hol.hol-sym (nth 3 NR)))
+                                 (hol.mk-eq Lhs Rhs))
+          (error "hol-eg.prove-nat-linear-eq: expressions are not linearly equal"))))
+
+\\ Replay a linear arithmetic equality certificate (norm | [row Const Terms])
+\\ modeled on smt-proof.shen rows, producing a kernel-checked theorem |- Lhs = Rhs.
+(define hol-eg.replay-lia-eq
+  LhsExpr RhsExpr [norm] ->
+    (hol-eg.prove-nat-linear-eq LhsExpr RhsExpr)
+  LhsExpr RhsExpr [row Const Terms] ->
+    (if (not (and (integer? Const) (>= Const 0) (hol-eg.valid-lia-row? Terms)))
+        (error "hol-eg.replay-lia-eq: malformed linear row certificate")
+        (let Lhs (hol-eg.kl-to-nat LhsExpr)
+             Rhs (hol-eg.kl-to-nat RhsExpr)
+             NL (hol-eg.lia-normalize Lhs)
+             NR (hol-eg.lia-normalize Rhs)
+             RowL (hol-eg.lia-vars-to-row (nth 2 NL))
+             RowR (hol-eg.lia-vars-to-row (nth 2 NR))
+          (if (and (= (nth 1 NL) Const) (= (nth 1 NR) Const)
+                   (= RowL Terms) (= RowR Terms))
+              (hol-eg.check-goal-thm (hol.r-trans (nth 3 NL) (hol.hol-sym (nth 3 NR)))
+                                     (hol.mk-eq Lhs Rhs))
+              (error "hol-eg.replay-lia-eq: certificate row does not match goal"))))
+  _ _ Cert ->
+    (error "hol-eg.replay-lia-eq: unsupported certificate ~S" Cert))

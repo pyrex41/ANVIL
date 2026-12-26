@@ -8,6 +8,7 @@ implementations compete under the same Buri trust boundary, tracking:
   - Pareto frontier over non-falsified candidates
 """
 import argparse
+import copy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -546,6 +547,7 @@ def main() -> int:
     } or None
 
     records = []
+    seen_by_digest: dict[str, dict] = {}
     for name, res_bytes in candidate_inputs:
         cdir = spec_dir / "candidates" / name
         cdir.mkdir(parents=True, exist_ok=True)
@@ -553,7 +555,8 @@ def main() -> int:
         (cdir / "residual.kl").write_bytes(res_bytes)
         (cdir / "entry.kl").write_bytes(entry_bytes)
         cert = dict(base_cert)
-        cert["residual_kl_digest"] = sha256_prefixed(res_bytes)
+        digest = sha256_prefixed(res_bytes)
+        cert["residual_kl_digest"] = digest
         cert_kl_src = base_bundle / "cert.kl"
         if name == "anvil-forged" and cert_kl_src.is_file():
             (cdir / "cert.kl").write_bytes(cert_kl_src.read_bytes())
@@ -565,12 +568,25 @@ def main() -> int:
 
         rec = {
             "id": name,
-            "residual_kl_digest": cert["residual_kl_digest"],
+            "residual_kl_digest": digest,
             "state": "proof_pending",
             "reason": None,
             "counterexample": None,
             "profile": None,
+            "dedup_of": None,
         }
+
+        primary = seen_by_digest.get(digest)
+        if primary is not None:
+            rec["state"] = primary["state"]
+            rec["reason"] = primary["reason"]
+            rec["counterexample"] = copy.deepcopy(primary["counterexample"])
+            rec["profile"] = copy.deepcopy(primary["profile"])
+            rec["dedup_of"] = primary["id"]
+            records.append(rec)
+            continue
+
+        seen_by_digest[digest] = rec
 
         # Gate 1: Buri pre-proof integrity + Phase 5 RV64GC subset check.
         chk = subprocess.run(["make", "-C", str(buri_dir), "anvil-check", f"ANVIL_BUNDLE={cdir}"],

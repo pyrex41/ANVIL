@@ -118,7 +118,7 @@
                     (anvil.body-pure? Body))
                (let Vars (anvil.collect-shen-vars [Pat Body] [])
                  (do (set anvil.*defverified-eqs*
-                          (append (value anvil.*defverified-eqs*) [[F [F | Pat] Body]]))
+                          [[F [F | Pat] Body] | (value anvil.*defverified-eqs*)])
                      (anvil.admit-rule [F | Pat] Body Vars)))
                skip)
       (anvil.extract-parsed F Rest [Pat | PrevPats])))

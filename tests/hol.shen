@@ -109,8 +109,47 @@
            (freeze (hol.prove-add-right-suc A B)))
          (hol-test.assert-ok "add-comm"
            (freeze (hol.prove-add-comm A B)))
+         (hol-test.assert-true "add-assoc"
+           (let Th (hol.prove-add-assoc A B C)
+                Goal (hol.mk-eq (hol.mk-add (hol.mk-add A B) C)
+                                (hol.mk-add A (hol.mk-add B C)))
+             (and (empty? (hol.thm-hyps Th))
+                  (hol.alpha-eq? (hol.thm-concl Th) Goal))))
          (hol-test.assert-ok "mul-right-zero"
            (freeze (hol.prove-mul-right-zero A)))
+
+         \\ --- Derived Classical Negation & Existential ---
+         (hol-test.assert-true "derived-exists-intro"
+           (let ExTm (hol.mk-exists k nat (hol.mk-eq (hol.mk-add (hol.zero-tm) (hol.mk-var k nat)) A))
+                Wit (hol.ax-add-zero A)
+                Th (hol.exists-intro ExTm A Wit)
+             (and (empty? (hol.thm-hyps Th))
+                  (hol.alpha-eq? (hol.thm-concl Th) ExTm))))
+
+         \\ --- Verified Linear Arithmetic (LIA) Equality & Certificate Replay ---
+         (hol-test.assert-true "lia-eq-assoc-comm"
+           (let Lhs (hol.mk-add (hol.mk-add A B) C)
+                Rhs (hol.mk-add C (hol.mk-add A B))
+                Th (hol-eg.prove-nat-linear-eq Lhs Rhs)
+             (and (empty? (hol.thm-hyps Th))
+                  (hol.alpha-eq? (hol.thm-concl Th) (hol.mk-eq Lhs Rhs)))))
+         (hol-test.assert-true "lia-eq-with-zero"
+           (let Lhs (hol.mk-add (hol.mk-add (hol.mk-add A (hol.zero-tm)) B) C)
+                Rhs (hol.mk-add (hol.mk-add C B) A)
+                Th (hol-eg.prove-nat-linear-eq Lhs Rhs)
+             (and (empty? (hol.thm-hyps Th))
+                  (hol.alpha-eq? (hol.thm-concl Th) (hol.mk-eq Lhs Rhs)))))
+         (hol-test.assert-true "lia-eq-scalar-mul"
+           (let Two (hol.mk-suc (hol.mk-suc (hol.zero-tm)))
+                Lhs (hol.mk-add (hol.mk-mul Two A) B)
+                Rhs (hol.mk-add B (hol.mk-add A A))
+                Th (hol-eg.replay-lia-eq Lhs Rhs [row 0 [[a 2] [b 1]]])
+             (and (empty? (hol.thm-hyps Th))
+                  (hol.alpha-eq? (hol.thm-concl Th) (hol.mk-eq Lhs Rhs)))))
+         (hol-test.assert-true "lia-replay-row-cert"
+           (let Th (hol-eg.replay-lia-eq [+ [+ [+ a 0] b] c] [+ [+ c b] a]
+                                         [row 0 [[a 1] [b 1] [c 1]]])
+             (empty? (hol.thm-hyps Th))))
 
          \\ --- Proof-Producing E-Graph & Congruence Closure ---
          (hol-test.assert-ok "egraph-add-comm-zero"
@@ -167,9 +206,11 @@
                        Trace
                        (hol.mk-eq (hol.mk-add A (hol.zero-tm)) A)))))
 
-         \\ --- Number Tower (conservative int/rat/complex) & Tracked Axioms ---
+         \\ --- Number Tower (conservative int/rat/real/complex) & Tracked Axioms ---
          (hol-test.assert-true "number-tower-conservative-defs"
-           (let AxiomsBefore (hol.axioms)
+           (let _ (if (element? real (hol.defined-types))
+                      (error "real should not be pre-seeded as a built-in type")
+                      ok)
                 _ (hol-num.ax-int-eq A B C D)
                 _ (hol-num.ax-int-add A B C D)
                 _ (hol-num.ax-int-neg A B)
@@ -180,31 +221,64 @@
                                       (hol-num.mk-int C D) (hol-num.int-one))
                 _ (hol-num.ax-rat-mul (hol-num.mk-int A B) (hol-num.int-one)
                                       (hol-num.mk-int C D) (hol-num.int-one))
+                _ (hol-num.ax-rat-neg (hol-num.mk-int A B) (hol-num.int-one))
+                _ (hol-num.ax-real-add SeqA SeqB)
+                _ (hol-num.ax-real-mul SeqA SeqB)
+                _ (hol-num.ax-real-neg SeqA)
+                _ (hol-num.ax-real-eq SeqA SeqB)
                 _ (hol-num.ax-re-mk RA RB)
                 _ (hol-num.ax-im-mk RA RB)
                 _ (hol-num.ax-c-add RA RB RC RD)
                 _ (hol-num.ax-c-mul RA RB RC RD)
                 _ (hol-num.ax-c-conj RA RB)
+                Axs (hol.axioms)
              (and (element? int (hol.defined-types))
                   (element? rat (hol.defined-types))
+                  (element? real (hol.defined-types))
                   (element? complex (hol.defined-types))
-                  (= AxiomsBefore (hol.axioms)))))
+                  (not (element? real-add Axs))
+                  (not (element? real-mul Axs))
+                  (not (element? real-neg Axs))
+                  (not (element? real-eq Axs)))))
+         (hol-test.assert-true "rat-nonzero-denom-subtype"
+           (let OneNZ (hol-num.prove-int-one-nonzero)
+                ZeroExcluded (hol-num.prove-rat-pred-zero-false (hol-num.int-one))
+                RepNZ (hol-num.prove-rat-rep-nonzero (hol-num.rat-zero))
+                ReflRat (hol-num.prove-rat-eq-refl (hol.mk-var xr rat))
+                CondEq (hol-num.ax-rat-eq (hol-num.mk-int A B) (hol.mk-var q1 int)
+                                          (hol-num.mk-int C D) (hol.mk-var q2 int))
+             (and (empty? (hol.thm-hyps OneNZ))
+                  (empty? (hol.thm-hyps ZeroExcluded))
+                  (empty? (hol.thm-hyps RepNZ))
+                  (empty? (hol.thm-hyps ReflRat))
+                  (= (length (hol.thm-hyps CondEq)) 2))))
+         (hol-test.assert-true "real-conservative-hyps"
+           (let AddTh (hol-num.ax-real-add SeqA SeqB)
+                MulTh (hol-num.ax-real-mul SeqA SeqB)
+                NegTh (hol-num.ax-real-neg SeqA)
+                EqTh (hol-num.ax-real-eq SeqA SeqB)
+             (and (= (length (hol.thm-hyps AddTh)) 2)
+                  (= (length (hol.thm-hyps MulTh)) 2)
+                  (= (length (hol.thm-hyps NegTh)) 1)
+                  (= (length (hol.thm-hyps EqTh)) 2))))
          (hol-test.assert-ok "int-add-comm-and-inv"
            (freeze (let _ (hol-num.prove-int-add-comm A B C D)
                         _ (hol-num.prove-int-add-inv A B)
                      ok)))
-         (hol-test.assert-true "tracked-real-and-zeta-axioms"
-           (let _ (hol-num.ax-real-add SeqA SeqB)
-                _ (hol-num.ax-real-mul SeqA SeqB)
-                _ (hol-num.ax-real-neg SeqA)
-                _ (hol-num.ax-real-eq SeqA SeqB)
-                _ (hol-num.ax-zeta-dirichlet S)
+         (hol-test.assert-true "tracked-remaining-axioms"
+           (let _ (hol-num.ax-zeta-dirichlet S)
                 Axs (hol.axioms)
-             (and (element? real-add Axs)
-                  (element? real-mul Axs)
-                  (element? real-neg Axs)
-                  (element? real-eq Axs)
-                  (element? zeta-dirichlet Axs))))
+             (and (element? peano-add-zero Axs)
+                  (element? peano-add-suc Axs)
+                  (element? peano-mul-zero Axs)
+                  (element? peano-mul-suc Axs)
+                  (element? peano-suc-neq-zero Axs)
+                  (element? zeta-dirichlet Axs)
+                  (not (element? real-add Axs))
+                  (not (element? real-mul Axs))
+                  (not (element? real-neg Axs))
+                  (not (element? real-eq Axs))
+                  (= (length Axs) 6))))
          (hol-test.assert-true "number-tower-no-n-capture"
            (let N (hol.mk-var n nat)
                 QN (hol-num.mk-rat (hol-num.mk-int N (hol.zero-tm)) (hol-num.int-one))
@@ -311,6 +385,17 @@
            (freeze (hol.r-eq-mp (hol.r-refl (hol.mk-eq A A)) (hol.r-assume P))))
          (hol-test.assert-fails "reject-nonbool-assume"
            (freeze (hol.r-assume X)))
+         (hol-test.assert-fails "reject-rat-rep-mk-wrong-nz-proof"
+           (freeze (hol-num.prove-rat-rep-mk (hol-num.int-one) (hol-num.int-zero)
+                                             (hol-num.prove-int-one-nonzero))))
+         (hol-test.assert-fails "reject-lia-unequal"
+           (freeze (hol-eg.prove-nat-linear-eq [+ a b] [+ a c])))
+         (hol-test.assert-fails "reject-lia-bad-row-cert"
+           (freeze (hol-eg.replay-lia-eq [+ a b] [+ b a] [row 0 [[a 2] [b 1]]])))
+         (hol-test.assert-fails "reject-lia-unsorted-row-cert"
+           (freeze (hol-eg.replay-lia-eq [+ a b] [+ b a] [row 0 [[b 1] [a 1]]])))
+         (hol-test.assert-fails "reject-lia-nonlinear"
+           (freeze (hol-eg.prove-nat-linear-eq [* a b] [* b a])))
        ]))
 
 (hol-test.run)

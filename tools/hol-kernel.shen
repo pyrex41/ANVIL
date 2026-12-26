@@ -42,7 +42,7 @@
 \\ Terms: [var Name Ty] | [const Name Ty] | [app F X] | [abs Name Ty Body]
 
 (define hol.builtin-consts -> [= 0 suc + *])
-(define hol.builtin-types -> [bool nat real fun tyvar])
+(define hol.builtin-types -> [bool nat fun tyvar])
 
 (define hol.ty-tyvars
   [tyvar N] -> [[tyvar N]]
@@ -241,6 +241,10 @@
 (define hol.dest-not
   [app [const ~ _] A] -> A
   Tm -> (error "hol.dest-not: not a negation: ~S" Tm))
+
+(define hol.mk-exists
+  N Ty Body ->
+    (hol.mk-not (hol.mk-forall N Ty (hol.mk-not Body))))
 
 \\ --- Natural Number Term Builders ---
 
@@ -915,6 +919,44 @@
           (hol.forall-elim Target AllP))
         (error "hol.efq: target must have type bool")))
 
+(define hol.not-def-inst
+  A ->
+    (let Def (hol.hol-ap-thm (hol.logic-not-def) A)
+         B (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl Def)))))
+      (hol.r-trans Def B)))
+
+\\ Derived NOT-INTRO: H |- A ==> hol-false  ==>  H |- ~ A
+(define hol.not-intro
+  ThImp ->
+    (let AB (hol.dest-imp (hol.thm-concl ThImp))
+         A (hd AB)
+         F (hd (tl AB))
+         _ (if (hol.alpha-eq? F (hol.false-tm))
+               ok
+               (error "hol.not-intro: consequent must be hol-false"))
+      (hol.r-eq-mp (hol.hol-sym (hol.not-def-inst A)) ThImp)))
+
+\\ Derived NOT-ELIM: H1 |- ~ A, H2 |- A  ==>  H1 u H2 |- hol-false
+(define hol.not-elim
+  ThNot ThA ->
+    (let A (hol.dest-not (hol.thm-concl ThNot))
+      (hol.r-mp (hol.r-eq-mp (hol.not-def-inst A) ThNot) ThA)))
+
+\\ Derived EXISTS-INTRO: ExTm = ~ (! (\x. ~ Body)), H |- Body[x := Witness] ==> H |- ExTm
+(define hol.exists-intro
+  ExTm Witness Th ->
+    (let Inner (hol.dest-not ExTm)
+         TyP (hol.dest-forall Inner)
+         ATy (hd TyP)
+         _ (if (= (hol.type-of Witness) ATy)
+               ok
+               (error "hol.exists-intro: witness type mismatch"))
+         AllAss (hol.r-assume Inner)
+         SpecW (hol.forall-elim Witness AllAss)
+         Bot (hol.not-elim SpecW Th)
+         Imp (hol.r-disch Inner Bot)
+      (hol.not-intro Imp)))
+
 \\ --- Peano Arithmetic Axioms (explicitly tracked in hol.axioms) & Derived Lemmas ---
 
 (define hol.ax-add-zero
@@ -932,6 +974,10 @@
 (define hol.ax-mul-suc
   M N -> (hol.r-new-axiom peano-mul-suc []
            (hol.mk-eq (hol.mk-mul (hol.mk-suc M) N) (hol.mk-add N (hol.mk-mul M N)))))
+
+(define hol.ax-suc-neq-zero
+  N -> (hol.r-new-axiom peano-suc-neq-zero []
+         (hol.mk-not (hol.mk-eq (hol.mk-suc N) (hol.zero-tm)))))
 
 (define hol.prove-add-right-zero
   Target ->
@@ -970,6 +1016,23 @@
          S3 (hol.hol-sym (hol.prove-add-right-suc N K))
          Step (hol.r-trans (hol.r-trans S1 S2) S3)
       (hol.r-induct-nat VName Base Step M)))
+
+(define hol.prove-add-assoc
+  A B C ->
+    (let Avoid (hol.fvars-list [A B C])
+         VName (hol.fresh-name ind-a Avoid)
+         K (hol.mk-var VName nat)
+         B1 (hol.hol-ap-term-2 (hol.add-tm) (hol.ax-add-zero B) (hol.r-refl C))
+         B2 (hol.hol-sym (hol.ax-add-zero (hol.mk-add B C)))
+         Base (hol.r-trans B1 B2)
+         IH (hol.r-assume (hol.mk-eq (hol.mk-add (hol.mk-add K B) C)
+                                     (hol.mk-add K (hol.mk-add B C))))
+         S1 (hol.hol-ap-term-2 (hol.add-tm) (hol.ax-add-suc K B) (hol.r-refl C))
+         S2 (hol.ax-add-suc (hol.mk-add K B) C)
+         S3 (hol.hol-ap-term (hol.suc-tm) IH)
+         S4 (hol.hol-sym (hol.ax-add-suc K (hol.mk-add B C)))
+         Step (hol.r-trans (hol.r-trans (hol.r-trans S1 S2) S3) S4)
+      (hol.r-induct-nat VName Base Step A)))
 
 (define hol.prove-mul-right-zero
   M ->
