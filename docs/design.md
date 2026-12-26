@@ -173,7 +173,7 @@ inside a user-defined theorem constructor.
 
 ## Reproducible Nix packaging
 
-`flake.nix` fetches and verifies the same pinned Shen/JIT v0.21 and
+`flake.nix` fetches and verifies the same pinned Shen/JIT v0.23 and
 ShenOSKernel 43.9 tarballs as `tools/deps.sh` using `pkgs.fetchurl`, exposing
 `packages.<system>.{shen-jit,shen-kernel,anvil,default}`, `apps`, `devShells`,
 and sandboxed `checks.{build,test-anvil,test-cli}`. Because Shen/JIT saved
@@ -242,3 +242,20 @@ additional modules alongside Shen/JIT’s native `prop` and `egraph` libraries:
   non-nullary, concrete-headed LHS patterns with `vars(RHS) ⊆ vars(LHS)`, and
   induction rejects any branch where a `defverified` head remains unreduced on
   the induction constructor.
+
+## Proof-carrying bundles, frontier & HOL kernel
+
+- **Bundle emission (`tools/anvil-manifest.shen`, `tools/forge-verified.sh`)**:
+  `--buri-bundle DIR` writes alpha-normalized (`V0`, `V1`, ...) `spec.kl`,
+  `residual.kl`, `entry.kl`, a canonical S-expression hop chain `cert.kl`, and
+  `certificate.json` with SHA-256 digests. Multi-profile e-graph extraction
+  (`size`, `min-alloc`, `min-mul`) runs only when `--buri-bundle` is active, and
+  helper optimization saves and restores the main target’s trace state. All
+  internal log/trace accumulators use O(1) cons and reverse once on emit.
+- **Candidate frontier (`tools/frontier.py`)**: Deduplicates candidates by
+  `residual_kl_digest`, runs `lib/prop.shen` differential falsification and
+  shrinking before invoking HOL4, records `SHEN_JIT_STATS=1` profiles, and
+  computes Pareto frontiers excluding falsified candidates.
+- **Pure-Shen HOL kernel (`tools/hol-*.shen`)**: A separate, closure-sealed
+  LCF kernel prototype exploring proof-producing e-graph, THORN, and linear
+  arithmetic replay inside Shen; see [hol-kernel.md](hol-kernel.md).

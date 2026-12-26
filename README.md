@@ -1,60 +1,34 @@
 # ANVIL
 
-**Algebraic Normalizer, Verifier, and Inlining Lowerer** — built on
-[THORN](https://github.com/Shen-Language/shen-sources) and
-[Shen/JIT](https://github.com/tizoc/shen-jit).
+An equational prover, build-time verifier, and KLambda supercompiler for [Shen](https://shenlanguage.org), built on [THORN](https://github.com/Shen-Language/shen-sources) and [Shen/JIT v0.23](https://github.com/tizoc/shen-jit).
 
-ANVIL preserves full trace-compatible THORN proving and compilation (`prove`,
-`compile`) while adding:
+ANVIL keeps full compatibility with stock THORN (`prove`, `compile`) and adds:
 
-- **Maude-style `(B, E, R)` equational rewriting & bounded Knuth-Bendix
-  completion** (`solve`) — AC/associative/commutative canonicalization and
-  admissible KBO orientation that solves equational theories such as Shen’s
-  `groups.shen` automatically.
-- **Build-time program verification, `prop` shrinking & native `egraph`
-  saturation** (`verify`) — extract equations from `defverified` Shen
-  functions, falsify broken laws in milliseconds with `prop`, and discharge
-  inductive, e-graph equational, and first-order laws at compile time.
-- **Proof-guided KLambda supercompilation, 1st Futamura projection &
-  cost-guided `egraph` extraction** (`forge`) — apply verified laws directly
-  to KLambda ASTs (including bidirectional e-graph factoring such as
-  `(+ (* A B) (* A C))` → `(* A (+ B C))`), eliminate dead checks, specialize
-  DSL interpreters with a homeomorphic embedding whistle and call folding,
-  and emit closed native executables with the prover tree-shaken out.
-- **Incremental proof plans, Peano induction & automated case-splitting**
-  (`prove`) — chain lemmas across `kb->` calls, capture cumulative `prf.txt`
-  transcripts with explicit-equality mode (`equality = false`), and
-  automatically synthesize and DAG-prune geometric case splits via e-graph
-  congruence closure certified by THORN.
+- **Equational completion** (`solve`) — AC/associative/commutative rewriting and bounded Knuth-Bendix completion for theories such as Shen’s `groups.shen`.
+- **Build-time verification and supercompilation** (`verify`, `forge`) — `defdata`/`defverified` checks, `prop` counterexample shrinking, native `egraph` rewriting, and 1st Futamura specialization into standalone closed executables.
+- **Proof-carrying bundles** (`--buri-bundle`, `tools/forge-verified.sh`) — emits raw KLambda (`spec.kl`, `residual.kl`, `entry.kl`, `cert.kl`) so [Búri](https://github.com/pyrex41/buri) can prove equivalence in HOL4 K14 before a fresh Shen/JIT process emits the closed binary.
+- **Candidate frontier** (`tools/frontier.py`) — filters variants with `lib/prop.shen` shrinking, deduplicates identical KLambda digests, benchmarks closed binaries, and tracks the Pareto frontier.
+- **Pure-Shen HOL kernel** (`make test-hol`) — a standalone, closure-sealed LCF kernel prototype with derived classical logic, conservative `int`/`rat`/`real`/`complex`, and kernel-checked e-graph, THORN, and linear arithmetic replay.
 
-## Try it
+## Quick start
 
 ### With Nix (recommended)
 
-ANVIL ships a [Nix flake](flake.nix) that pins Shen/JIT, ShenOSKernel, and
-the build/test toolchain for macOS (Apple silicon) and Linux (`x86_64-linux`,
-`aarch64-linux`):
+[flake.nix](flake.nix) pins Shen/JIT v0.23 and ShenOSKernel 43.9 for macOS (arm64) and Linux (`x86_64`, `arm64`):
 
 ```sh
-# Run directly without cloning
 nix run github:pyrex41/ANVIL -- --help
 
-# Or from a local checkout: build, run checks, or enter the dev shell
 git clone https://github.com/pyrex41/ANVIL.git
 cd ANVIL
-nix build                 # builds ./result/bin/anvil
-nix flake check           # runs build, test-anvil, and test-cli in Nix
-nix develop               # provides make, python3, CC, and links .deps/ to the Nix store
+nix build          # builds ./result/bin/anvil
+nix flake check    # runs build, test-anvil, test-cli, and smoke differential checks
+nix develop        # shell with make, python3, and .deps/ linked to the Nix store
 ```
-
-Inside `nix develop`, `JIT_DIR` and `KERNEL_DIR` point directly to the pinned
-Nix store derivations (and `.deps/jit` / `.deps/kernel` are symlinked
-automatically), so `make` and `make test` run offline without `curl`.
 
 ### Without Nix
 
-On macOS (Apple silicon) or Linux (x86-64 or arm64), you’ll need Git,
-Make, curl, tar and either `sha256sum` or `shasum`.
+You need Git, Make, curl, tar, and `sha256sum` or `shasum`:
 
 ```sh
 git clone https://github.com/pyrex41/ANVIL.git
@@ -63,76 +37,71 @@ make
 export PATH="$PWD/build:$PATH"
 ```
 
-`make` downloads and verifies Shen/JIT and the Shen kernel via `tools/deps.sh`.
+`make` downloads and SHA-256 verifies Shen/JIT v0.23 and ShenOSKernel 43.9 via [tools/deps.sh](tools/deps.sh).
 
-### 1. Solve equational theories (`groups.shen`)
+## What it does
 
-Stock THORN leaves both theorems in `groups.shen` unproved. ANVIL’s Maude/KBO
-completion derives the canonical 10-rule group system and proves both:
-
-```sh
-problems=.deps/kernel/lib/thorn/Problems
-anvil solve "$problems/groups.shen"
-```
-
-### 2. Verify laws and forge a supercompiled native binary
+### 1. Forge a verified closed binary
 
 ```sh
 anvil forge --closed --print-kl examples/packet.shen -e app-main -o packet-app handle-frame
 ./packet-app
-```
-
-ANVIL verifies `rev-append` and `rev-involutive` by structural induction at
-build time, rewrites `(rev (rev Frame))` to `Frame`, eliminates the redundant
-equality check and error branch so `handle-frame` becomes `[defun handle-frame [V] [hd V]]`,
-and emits a standalone closed binary with THORN and `rev` tree-shaken out.
-
-You can also specialize a DSL interpreter via 1st Futamura projection or
-factor algebraic expressions via native `egraph` saturation and cost-guided
-KLambda extraction:
-
-```sh
-anvil forge --closed --print-kl examples/futamura.shen -e app-main -o futamura-app fast-pipeline run-loop
-./futamura-app
 
 anvil forge --closed --print-kl examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
-./factor-app
+anvil forge --closed --print-kl examples/tree.shen -e app-main -o tree-app fast-sum
+anvil forge --closed --print-kl examples/futamura.shen -e app-main -o futamura-app fast-pipeline run-loop
 ```
 
-### 3. Multi-step induction & automated e-graph case-splitting
+In `packet.shen`, ANVIL proves `rev-involutive` by structural induction, removes `(rev (rev Frame))` and the dead error branch, and emits `[defun handle-frame [V] [hd V]]` with THORN and `rev` tree-shaken out.
 
-Reproduce cumulative multi-stage THORN proof transcripts—including Peano
-induction (`add-assoc.shen`), explicit-equality geometric case-splitting
-(`geo169-slice.shen`), and automated e-graph congruence planning with backward
-DAG pruning (`auto-geo169.shen`):
+### 2. Gate closed-binary emission on HOL4 K14 (via Búri)
+
+With a sibling checkout at `../buri` and its locked HOL4 K14 toolchain installed:
 
 ```sh
-anvil prove examples/add-assoc.shen
-anvil prove examples/geo169-slice.shen
-anvil prove examples/auto-geo169.shen
+tools/forge-verified.sh examples/factor.shen app-main build/factor-app build/factor-bundle \
+  factor-expr factor-comm factor-fold
 ```
 
-### 4. Stock-compatible THORN proving & compiling
+ANVIL is treated as untrusted: Búri checks SHA-256 digests and the KLambda allowlist, proves `spec.kl ≡ residual.kl` in HOL4 K14, and only then runs a fresh `shen-jit-stlib` process to emit the closed binary.
+
+### 3. Screen candidate variants with `prop` shrinking
+
+```sh
+python3 -B tools/frontier.py examples/factor.shen -e app-main \
+  --store build/frontier --rounds 3 factor-expr factor-comm factor-fold
+```
+
+Candidates are fast-filtered by Shen/JIT’s `lib/prop.shen` (saving shrunk counterexamples and skipping HOL4 on broken candidates), deduplicated by `residual_kl_digest`, benchmarked, and recorded in a persistent `registry.json` Pareto frontier.
+
+### 4. Solve equational theories and run proof plans
 
 ```sh
 problems=.deps/kernel/lib/thorn/Problems
-anvil prove "$problems/schubert.shen"
-anvil compile --closed "$problems/schubert.shen" -o steamroller
-./steamroller
+anvil solve "$problems/groups.shen"       # proves both theorems stock THORN leaves open
+anvil prove examples/add-assoc.shen       # Peano induction transcript
+anvil prove examples/auto-geo169.shen     # e-graph congruence + case-splitting plan
+```
+
+### 5. Run the pure-Shen HOL kernel tests
+
+```sh
+nix develop --command make test-hol       # 78 soundness & regression checks (~15 ms)
 ```
 
 Only use trusted files. All commands execute Shen code.
 
-[User guide](docs/usage.md) · [How it works](docs/design.md) · [HOL kernel](docs/hol-kernel.md) · [Benchmarks](docs/measurements.md)
+## Documentation
 
-## Credits and distribution
+| To learn | Read |
+| --- | --- |
+| Commands, flags, proof gating, and frontier usage | [docs/usage.md](docs/usage.md) |
+| How the prover, supercompiler, and bundle pipeline work | [docs/design.md](docs/design.md) |
+| The pure-Shen LCF HOL kernel and its remaining axioms | [docs/hol-kernel.md](docs/hol-kernel.md) |
+| Benchmarks and measurement method (Shen/JIT v0.21) | [docs/measurements.md](docs/measurements.md) |
 
-ANVIL evolved from `shen-thorn`, whose compiler began in
-[Shen/JIT PR 28](https://github.com/tizoc/shen-jit/pull/28).
-Thanks to Bruno Deferrari for Shen/JIT, the
-[original problem generator](https://gist.github.com/tizoc/9a5bd1536a86c4f0c0d5edec562fc746)
-and review, and to Mark Tarver for Shen and THORN.
+## Credits and license
 
-When distributing the CLI or compiled programs, include [LICENSE](LICENSE)
-and the applicable notices from `.deps/jit/LICENSE*.txt` and
-`.deps/kernel/lib/thorn/License.txt`.
+ANVIL evolved from `shen-thorn`, whose compiler began in [Shen/JIT PR 28](https://github.com/tizoc/shen-jit/pull/28). Thanks to Bruno Deferrari for Shen/JIT, the [original problem generator](https://gist.github.com/tizoc/9a5bd1536a86c4f0c0d5edec562fc746) and review, and to Mark Tarver for Shen and THORN.
+
+Licensed under the BSD 3-clause license ([LICENSE](LICENSE)). When distributing the CLI or compiled binaries, include the notices from `.deps/jit/LICENSE*.txt` and `.deps/kernel/lib/thorn/License.txt`.

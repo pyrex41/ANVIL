@@ -5,7 +5,7 @@ Run these examples from the [checkout](../README.md#try-it) with `build` (or
 
 ## Nix flake outputs
 
-`flake.nix` pins Shen/JIT v0.21 (`packages.<system>.shen-jit`), ShenOSKernel
+`flake.nix` pins Shen/JIT v0.23 (`packages.<system>.shen-jit`), ShenOSKernel
 43.9 (`packages.<system>.shen-kernel`), and the ANVIL executable
 (`packages.<system>.anvil` / `default`) for `aarch64-darwin`, `x86_64-linux`,
 and `aarch64-linux`:
@@ -27,7 +27,7 @@ anvil prove [--cache] FILE
 anvil compile [--closed] [--cache] FILE -o EXECUTABLE
 anvil solve [--cache] FILE
 anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE
-anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] FILE -e ENTRY -o EXECUTABLE [FN ...]
+anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] FILE -e ENTRY -o EXECUTABLE [FN ...]
 ```
 
 `prove` and `compile` preserve stock THORN inference counts and proof traces.
@@ -111,9 +111,58 @@ anvil prove examples/geo169-slice.shen    # writes geo169-slice-proof.txt
 anvil prove examples/auto-geo169.shen     # writes auto-geo169-proof.txt
 ```
 
+## Proof-gated closed binaries (`tools/forge-verified.sh`)
+
+To keep ANVIL outside the trusted computing base, emit a bundle with
+`--buri-bundle DIR` (directory must already exist) containing alpha-normalized
+`spec.kl`, `residual.kl`, `entry.kl`, `cert.kl`, and `certificate.json`.
+`tools/forge-verified.sh` wraps the whole gate:
+
+```sh
+tools/forge-verified.sh examples/factor.shen app-main build/factor-app build/factor-bundle \
+  factor-expr factor-comm factor-fold
+```
+
+It emits the bundle without building a binary, runs Búri’s `make anvil-check`
+and `make anvil-prove` (`BURI_PROVE=1` by default; set `BURI_PROVE=0` to skip
+HOL4), and then launches a fresh `shen-jit-stlib` process loading only
+`residual.kl` and `entry.kl` to call `shen-jit.save-closed`.
+
+## Candidate frontier and `prop` shrinking (`tools/frontier.py`)
+
+Instead of keeping only one `residual.kl`, `tools/frontier.py` manages a
+content-addressed registry of candidate implementations for the same `spec.kl`:
+
+```sh
+python3 -B tools/frontier.py examples/factor.shen -e app-main \
+  --store build/frontier --rounds 3 factor-expr factor-comm factor-fold
+```
+
+For each candidate (plus optional `--candidate NAME=PATH` extras and extracted
+`variant-*.kl` profiles), it:
+
+1. Deduplicates byte-identical `residual.kl` digests (`dedup_of`), skipping
+   redundant checks, builds, benchmarks, and HOL4 runs.
+2. Runs Búri’s `anvil-check` pre-proof integrity and KLambda allowlist gate.
+3. Fast-filters candidates using Shen/JIT’s `lib/prop.shen` (`--prop-trials N`,
+   default `50`; `0` disables), saving shrunk counterexamples on mismatch and
+   skipping HOL4 for falsified candidates. Two-pass checking catches spurious
+   `"integer overflow"` failures on bounded inputs (`[-10000, 10000]`) and falls
+   back cleanly for ADT/list targets that throw on plain integers.
+4. Builds and benchmarks closed binaries (`SHEN_JIT_STATS=1`), optionally runs
+   `anvil-prove` (`--prove`), and updates the Pareto frontier in `registry.json`
+   (excluding falsified candidates).
+
+## Pure-Shen HOL kernel (`make test-hol`)
+
+Run `nix develop --command make test-hol` to execute the 78 soundness and
+regression checks for the standalone LCF kernel prototype in
+`tools/hol-*.shen`. See [hol-kernel.md](hol-kernel.md) for its structure and
+remaining axioms.
+
 ## Reading the proof
 
-After running [Schubert’s Steamroller](../README.md#schuberts-steamroller),
+After running `anvil prove .deps/kernel/lib/thorn/Problems/schubert.shen`,
 look for this line in `prf.txt`.
 
 ```text
