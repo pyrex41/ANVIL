@@ -8,7 +8,7 @@ DEPS_STAMP := $(if $(filter .deps/jit,$(JIT_DIR)),.deps/ready,)
 BENCH := $(PYTHON) -B tests/bench/anvil_compile.py
 ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-manifest.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen
 
-.PHONY: all deps test test-cli test-anvil test-image test-properties bench clean
+.PHONY: all deps test test-cli test-anvil test-hol test-image test-properties bench clean
 all: build/anvil
 
 deps: .deps/ready
@@ -44,6 +44,9 @@ test-cli: build/anvil
 
 test-anvil: build/anvil
 	$(PYTHON) -B tests/anvil.py
+
+test-hol: $(DEPS_STAMP) tools/hol-kernel.shen tools/hol-egraph.shen tools/hol-numbers.shen tests/hol.shen
+	"$(abspath $(STLIB))" eval -l "$(abspath tools/hol-kernel.shen)" -l "$(abspath tools/hol-egraph.shen)" -l "$(abspath tools/hol-numbers.shen)" -l "$(abspath tests/hol.shen)"
 
 test-image: build/prover
 	$(BENCH) --rounds 1

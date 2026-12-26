@@ -123,7 +123,7 @@ anvil compile --closed "$problems/schubert.shen" -o steamroller
 
 Only use trusted files. All commands execute Shen code.
 
-[User guide](docs/usage.md) · [How it works](docs/design.md) · [Benchmarks](docs/measurements.md)
+[User guide](docs/usage.md) · [How it works](docs/design.md) · [HOL kernel](docs/hol-kernel.md) · [Benchmarks](docs/measurements.md)
 
 ## Credits and distribution
 
