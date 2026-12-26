@@ -653,18 +653,40 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         if gated_packet_out != "42":
             raise SystemExit(f"expected gated-packet-app output '42', got {gated_packet_out!r}")
 
-        # Verify Phase 4 callee closure on tree.shen (explicit target fast-sum calls unforged tree-sum).
-        # BURI_PROVE=0 until AnvilTreeScript.sml lands in Step 3.
+        # Verify Phase 4 proof-gated closed emission on tree.shen (fast-sum).
         gated_tree_bundle = work / "gated-tree-bundle"
         gated_tree_bin = work / "gated-tree-app"
         out = run("bash", ROOT / "tools/forge-verified.sh",
                   tree_bundle_src, "app-main", gated_tree_bin, gated_tree_bundle,
-                  "fast-sum", cwd=work, env={**os.environ, "BURI_PROVE": "0"})
+                  "fast-sum", cwd=work, timeout=600, env=factor_env)
         if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
             raise SystemExit(f"unexpected forge-verified.sh output for tree.shen:\n{out}")
+        if has_hol4:
+            for marker in ("PASS anvil_tree_fast_sum", "PASS changed residual rejected (fast-sum)"):
+                if marker not in out:
+                    raise SystemExit(f"missing HOL4 proof marker {marker!r} in tree forge-verified.sh:\n{out}")
         gated_tree_out = run(gated_tree_bin, cwd=work).strip()
         if gated_tree_out != "15":
             raise SystemExit(f"expected gated-tree-app output '15', got {gated_tree_out!r}")
+
+        # Verify Phase 4 proof-gated closed emission on futamura.shen (fast-pipeline, run-loop).
+        gated_fut_bundle = work / "gated-fut-bundle"
+        gated_fut_bin = work / "gated-fut-app"
+        out = run("bash", ROOT / "tools/forge-verified.sh",
+                  fut_src, "app-main", gated_fut_bin, gated_fut_bundle,
+                  "fast-pipeline", "run-loop", cwd=work, timeout=300, env=factor_env)
+        if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
+            raise SystemExit(f"unexpected forge-verified.sh output for futamura.shen:\n{out}")
+        if has_hol4:
+            for marker in ("PASS anvil_futamura_fast_pipeline",
+                           "PASS anvil_futamura_run_loop",
+                           "PASS changed residual rejected (fast-pipeline)",
+                           "PASS changed residual rejected (run-loop)"):
+                if marker not in out:
+                    raise SystemExit(f"missing HOL4 proof marker {marker!r} in futamura forge-verified.sh:\n{out}")
+        gated_fut_out = run(gated_fut_bin, cwd=work).strip()
+        if gated_fut_out != "pipeline=42 loop=24":
+            raise SystemExit(f"expected gated-fut-app output 'pipeline=42 loop=24', got {gated_fut_out!r}")
 
         # 13. Phase 6: 1-to-many candidate frontier registry (valid + baseline + falsified candidate).
         bad_cand = work / "bad-factor.kl"

@@ -8,6 +8,7 @@ implementations compete under the same Buri trust boundary, tracking:
   - Pareto frontier over non-falsified candidates
 """
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -16,7 +17,385 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
+
+
+@dataclass(frozen=True)
+class KlString:
+    raw: str
+
+
+_KL_SPECIAL_FORMS = frozenset({
+    "defun", "lambda", "let", "cond", "freeze", "trap-error",
+    "do", "and", "or", "if", "fn", "quote",
+})
+
+
+def _tokenize_kl(text: str) -> list[str]:
+    tokens: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+        elif ch in "()":
+            tokens.append(ch)
+            i += 1
+        elif ch == '"':
+            j = text.find('"', i + 1)
+            if j == -1:
+                raise ValueError("unterminated string literal in KL")
+            tokens.append(text[i:j + 1])
+            i = j + 1
+        else:
+            j = i
+            while j < n and not text[j].isspace() and text[j] not in '()"':
+                j += 1
+            tokens.append(text[i:j])
+            i = j
+    return tokens
+
+
+def parse_kl_forms(text: str) -> list:
+    tokens = _tokenize_kl(text)
+    pos = 0
+    n = len(tokens)
+
+    def read_form():
+        nonlocal pos
+        if pos >= n:
+            raise ValueError("unexpected EOF in KL")
+        tok = tokens[pos]
+        pos += 1
+        if tok == "(":
+            items = []
+            while pos < n and tokens[pos] != ")":
+                items.append(read_form())
+            if pos >= n:
+                raise ValueError("unbalanced '(' in KL")
+            pos += 1
+            return items
+        if tok == ")":
+            raise ValueError("unexpected ')' in KL")
+        if tok.startswith('"'):
+            return KlString(tok)
+        return tok
+
+    forms = []
+    while pos < n:
+        forms.append(read_form())
+    return forms
+
+
+def format_kl_form(form) -> str:
+    if isinstance(form, KlString):
+        return form.raw
+    if isinstance(form, list):
+        return "(" + " ".join(format_kl_form(x) for x in form) + ")"
+    return str(form)
+
+
+def extract_kl_defuns(forms: list) -> list[tuple[str, int]]:
+    out: list[tuple[str, int]] = []
+    for form in forms:
+        if (isinstance(form, list) and len(form) == 4
+                and form[0] == "defun"
+                and isinstance(form[1], str)
+                and isinstance(form[2], list)
+                and all(isinstance(p, str) for p in form[2])):
+            out.append((form[1], len(form[2])))
+    return out
+
+
+def _rename_kl_expr(expr, renames: dict[str, str], bound: frozenset[str]):
+    if not isinstance(expr, list) or not expr:
+        return expr
+    head = expr[0]
+    if head == "quote":
+        return expr
+    if head == "defun" and len(expr) == 4 and isinstance(expr[1], str) and isinstance(expr[2], list):
+        new_name = renames.get(expr[1], expr[1])
+        new_bound = bound | frozenset(p for p in expr[2] if isinstance(p, str))
+        return ["defun", new_name, expr[2], _rename_kl_expr(expr[3], renames, new_bound)]
+    if head == "lambda" and len(expr) == 3 and isinstance(expr[1], str):
+        return ["lambda", expr[1], _rename_kl_expr(expr[2], renames, bound | {expr[1]})]
+    if head == "let" and len(expr) == 4 and isinstance(expr[1], str):
+        return [
+            "let",
+            expr[1],
+            _rename_kl_expr(expr[2], renames, bound),
+            _rename_kl_expr(expr[3], renames, bound | {expr[1]}),
+        ]
+    if head == "cond":
+        clauses = []
+        for clause in expr[1:]:
+            if isinstance(clause, list) and len(clause) == 2:
+                clauses.append([
+                    _rename_kl_expr(clause[0], renames, bound),
+                    _rename_kl_expr(clause[1], renames, bound),
+                ])
+            else:
+                clauses.append(_rename_kl_expr(clause, renames, bound))
+        return ["cond", *clauses]
+    if head == "fn" and len(expr) == 2 and isinstance(expr[1], str):
+        if expr[1] in renames:
+            return ["fn", renames[expr[1]]]
+        return expr
+    if isinstance(head, str):
+        new_head = renames[head] if (head not in _KL_SPECIAL_FORMS and head not in bound and head in renames) else head
+    else:
+        new_head = _rename_kl_expr(head, renames, bound)
+    return [new_head, *(_rename_kl_expr(arg, renames, bound) for arg in expr[1:])]
+
+
+def rename_kl_forms(forms: list, prefix: str) -> tuple[list, dict[str, str]]:
+    renames = {name: f"{prefix}{name}" for name, _ in extract_kl_defuns(forms)}
+    return [_rename_kl_expr(form, renames, frozenset()) for form in forms], renames
+
+
+def _shen_str(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _parse_shen_list(text: str) -> list:
+    s = text.strip()
+    if not s:
+        return []
+    if (s.startswith("[") and s.endswith("]")) or (s.startswith("(") and s.endswith(")")):
+        inner = s[1:-1].strip()
+        if not inner:
+            return []
+        items = []
+        for tok in inner.split():
+            try:
+                items.append(int(tok))
+            except ValueError:
+                items.append(tok)
+        return items
+    return [s]
+
+
+def _make_prop_call_expr(fn_name: str, arity: int) -> str:
+    if arity == 0:
+        return f"({fn_name})"
+    vars_ = [f"A{i}" for i in range(arity)]
+    bindings = " ".join(f"{v} (nth {i + 1} Args)" for i, v in enumerate(vars_))
+    call = f"({fn_name} {' '.join(vars_)})"
+    return f"(let {bindings} {call})"
+
+
+def prop_falsify(
+    stlib: Path,
+    spec_kl: Path,
+    res_kl: Path,
+    trials: int,
+    target_names: set[str] | None = None,
+    timeout: int = 30,
+) -> dict | None:
+    """Run lib/prop.shen differential falsification with choice-stream shrinking.
+
+    Returns a counterexample dict on falsification, or None if all tested
+    targets passed or were skipped (e.g. non-integer ADT domains / load issues).
+    """
+    try:
+        spec_forms = parse_kl_forms(spec_kl.read_text(encoding="utf-8"))
+        cand_forms = parse_kl_forms(res_kl.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+    spec_defuns = extract_kl_defuns(spec_forms)
+    cand_arities = dict(extract_kl_defuns(cand_forms))
+    targets = [
+        (fn, arity)
+        for fn, arity in spec_defuns
+        if (target_names is None or fn in target_names)
+        and cand_arities.get(fn) == arity
+    ]
+    if not targets:
+        return None
+
+    spec_renamed, spec_map = rename_kl_forms(spec_forms, "anvil-spec-")
+    cand_renamed, cand_map = rename_kl_forms(cand_forms, "anvil-cand-")
+
+    with tempfile.TemporaryDirectory(prefix="anvil-prop-") as tmp:
+        tmp_dir = Path(tmp)
+        spec_tmp = tmp_dir / "spec_renamed.kl"
+        cand_tmp = tmp_dir / "cand_renamed.kl"
+        script_tmp = tmp_dir / "check.shen"
+        spec_tmp.write_text(
+            "\n".join(format_kl_form(f) for f in spec_renamed) + "\n",
+            encoding="utf-8",
+        )
+        cand_tmp.write_text(
+            "\n".join(format_kl_form(f) for f in cand_renamed) + "\n",
+            encoding="utf-8",
+        )
+
+        checks = []
+        for fn, arity in targets:
+            spec_fn = spec_map[fn]
+            cand_fn = cand_map[fn]
+            spec_call = _make_prop_call_expr(spec_fn, arity)
+            cand_call = _make_prop_call_expr(cand_fn, arity)
+            if arity == 0:
+                checks.append(
+                    f"(anvil-prop-check-fn {_shen_str(fn)} 1 (prop.constant []) "
+                    f"(/. Args {spec_call}) (/. Args {cand_call}) true)"
+                )
+            else:
+                full_gen = f"(prop.tuple [{' '.join(['(prop.fixnum)'] * arity)}])"
+                bounded_gen = f"(prop.tuple [{' '.join(['(prop.fixnum-range -10000 10000)'] * arity)}])"
+                checks.append(
+                    f"(anvil-prop-check-target {_shen_str(fn)} {trials} {full_gen} {bounded_gen} "
+                    f"(/. Args {spec_call}) (/. Args {cand_call}))"
+                )
+
+        script = f"""(map (fn eval-kl) (read-file {_shen_str(str(spec_tmp))}))
+(map (fn eval-kl) (read-file {_shen_str(str(cand_tmp))}))
+
+(define anvil-small-args?
+  [] -> true
+  [X | Xs] -> (and (number? X) (>= X -10000) (<= X 10000) (anvil-small-args? Xs)))
+
+(define anvil-prop-check-fn
+  Name Trials Gen SpecFn CandFn StrictOverflow ->
+    (let SpecOk (absvector 1)
+         SpecErr (absvector 1)
+         CandOverflow (absvector 1)
+         _ (address-> SpecOk 0 0)
+         _ (address-> SpecErr 0 0)
+         _ (address-> CandOverflow 0 0)
+         Res (prop.check Name Trials Gen
+               (/. Args
+                 (let SR (trap-error [ok (SpecFn Args)]
+                           (/. E [err (error-to-string E)]))
+                      CR (trap-error [ok (CandFn Args)]
+                           (/. E [err (error-to-string E)]))
+                   (if (and (= (hd SR) err) (= (hd (tl SR)) "integer overflow"))
+                       true
+                       (if (= (hd SR) err)
+                           (if (> (<-address SpecOk 0) 0)
+                               (= (hd CR) err)
+                               (do (address-> SpecErr 0 (+ (<-address SpecErr 0) 1))
+                                   true))
+                           (if (and (= (hd CR) err) (= (hd (tl CR)) "integer overflow"))
+                               (if (or StrictOverflow (anvil-small-args? Args))
+                                   false
+                                   (do (address-> CandOverflow 0 (+ (<-address CandOverflow 0) 1))
+                                       true))
+                               (do (address-> SpecOk 0 (+ (<-address SpecOk 0) 1))
+                                   (= SR CR))))))))
+      (if (prop.failed? Res)
+          (do (output "ANVIL_PROP_FAIL ~A~%" Name)
+              (output "ANVIL_PROP_FORMAT ~A~%" (prop.format Res))
+              (output "ANVIL_PROP_SHRUNK ~S~%" (prop.shrunk Res))
+              (output "ANVIL_PROP_ORIG ~S~%" (prop.original Res))
+              (output "ANVIL_PROP_META ~A ~A ~S~%"
+                      (prop.seed Res) (prop.trial Res) (prop.error-text Res))
+              fail)
+          (if (and (= (<-address SpecOk 0) 0) (> (<-address CandOverflow 0) 0))
+              (do (output "ANVIL_PROP_SKIP ~A cand_overflow_only~%" Name)
+                  skip-overflow)
+              (if (and (= (<-address SpecOk 0) 0) (> (<-address SpecErr 0) 0))
+                  (do (output "ANVIL_PROP_SKIP ~A spec_error_on_int~%" Name)
+                      skip-adt)
+                  (do (output "ANVIL_PROP_PASS ~A ~A ~A ~A~%"
+                              Name (<-address SpecOk 0) (<-address SpecErr 0) (<-address CandOverflow 0))
+                      pass))))))
+
+(define anvil-prop-check-target
+  Name Trials FullGen BoundedGen SpecFn CandFn ->
+    (let R1 (anvil-prop-check-fn Name Trials FullGen SpecFn CandFn false)
+      (if (= R1 fail)
+          fail
+          (if (= R1 skip-adt)
+              skip-adt
+              (anvil-prop-check-fn Name Trials BoundedGen SpecFn CandFn true)))))
+
+(define anvil-prop-run-all
+  [] -> pass
+  [F | Fs] -> (if (= (F skip) fail) fail (anvil-prop-run-all Fs)))
+
+(anvil-prop-run-all
+  [{' '.join(f'(/. Dummy {c})' for c in checks)}])
+"""
+        script_tmp.write_text(script, encoding="utf-8")
+
+        try:
+            proc = subprocess.run(
+                [str(stlib), "eval", "-m", "prop", "-l", str(script_tmp)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            print(
+                f"[ANVIL] WARNING: prop check timed out after {timeout}s for {res_kl.name}; "
+                "falling back to entry-binary check",
+                file=sys.stderr,
+            )
+            return None
+        except OSError as exc:
+            print(
+                f"[ANVIL] WARNING: prop check failed to launch for {res_kl.name}: {exc}; "
+                "falling back to entry-binary check",
+                file=sys.stderr,
+            )
+            return None
+
+    if proc.returncode != 0:
+        detail = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "no output"
+        print(
+            f"[ANVIL] WARNING: prop check exited {proc.returncode} for {res_kl.name}: {detail}; "
+            "falling back to entry-binary check",
+            file=sys.stderr,
+        )
+        return None
+
+    target = None
+    raw = None
+    shrunk_raw = None
+    orig_raw = None
+    meta_raw = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("ANVIL_PROP_FAIL "):
+            target = line[len("ANVIL_PROP_FAIL "):].strip()
+        elif line.startswith("ANVIL_PROP_FORMAT "):
+            raw = line[len("ANVIL_PROP_FORMAT "):].strip()
+        elif line.startswith("ANVIL_PROP_SHRUNK "):
+            shrunk_raw = line[len("ANVIL_PROP_SHRUNK "):].strip()
+        elif line.startswith("ANVIL_PROP_ORIG "):
+            orig_raw = line[len("ANVIL_PROP_ORIG "):].strip()
+        elif line.startswith("ANVIL_PROP_META "):
+            meta_raw = line[len("ANVIL_PROP_META "):].strip()
+
+    if target is None:
+        return None
+
+    info: dict = {
+        "target": target,
+        "args": _parse_shen_list(shrunk_raw or ""),
+        "raw": raw or f"FAIL {target}",
+    }
+    if orig_raw is not None:
+        info["original"] = _parse_shen_list(orig_raw)
+    if meta_raw:
+        m = re.match(r'^(\S+)\s+(\S+)\s+"(.*)"$', meta_raw)
+        if m:
+            try:
+                info["seed"] = int(m.group(1))
+            except ValueError:
+                info["seed"] = m.group(1)
+            try:
+                info["trial"] = int(m.group(2))
+            except ValueError:
+                info["trial"] = m.group(2)
+            if m.group(3):
+                info["error"] = m.group(3)
+    return info
 
 
 def sha256_prefixed(data: bytes) -> str:
@@ -111,9 +490,13 @@ def main() -> int:
     ap.add_argument("--candidate", action="append", default=[],
                     help="Extra candidate residual.kl as NAME=PATH")
     ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--prop-trials", type=int, default=50,
+                    help="lib/prop.shen differential falsification trials per target (0 disables)")
     ap.add_argument("--prove", action="store_true", help="Also run HOL4 K14 anvil-prove in Buri")
     ap.add_argument("targets", nargs="*")
     args = ap.parse_args()
+    if args.prop_trials < 0:
+        ap.error("--prop-trials must be >= 0")
 
     root = Path(__file__).resolve().parents[1]
     anvil_bin = Path(os.environ.get("ANVIL_BIN", root / "build/anvil"))
@@ -157,6 +540,11 @@ def main() -> int:
         name, path_str = item.split("=", 1)
         candidate_inputs.append((name, Path(path_str).read_bytes()))
 
+    base_target_names = {
+        t["fn"] for t in base_cert.get("targets", [])
+        if isinstance(t, dict) and isinstance(t.get("fn"), str)
+    } or None
+
     records = []
     for name, res_bytes in candidate_inputs:
         cdir = spec_dir / "candidates" / name
@@ -180,6 +568,7 @@ def main() -> int:
             "residual_kl_digest": cert["residual_kl_digest"],
             "state": "proof_pending",
             "reason": None,
+            "counterexample": None,
             "profile": None,
         }
 
@@ -192,7 +581,23 @@ def main() -> int:
             records.append(rec)
             continue
 
-        # Gate 2: Fresh shen-jit closed binary + fast differential filter against spec.kl.
+        # Gate 2a: lib/prop.shen differential falsification + choice-stream shrinking.
+        if args.prop_trials > 0:
+            cex = prop_falsify(
+                stlib,
+                cdir / "spec.kl",
+                cdir / "residual.kl",
+                args.prop_trials,
+                target_names=base_target_names,
+            )
+            if cex is not None:
+                rec["state"] = "falsified"
+                rec["counterexample"] = cex
+                rec["reason"] = f"prop falsified {cex['target']}: {cex['raw']}"
+                records.append(rec)
+                continue
+
+        # Gate 2b: Fresh shen-jit closed binary + fast differential filter against spec.kl.
         cbin = cdir / "app"
         try:
             emit_closed_binary(stlib, cdir / "residual.kl", cdir / "entry.kl", args.entry, cbin)

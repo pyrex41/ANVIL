@@ -230,3 +230,104 @@
                 (if (not (empty? ThornTrace))
                     (hol-eg.check-goal-thm (hol.replay-horn-proof ThornTrace) TargetEq)
                     (error "hol-eg.auto-eq: neither egraph nor THORN trace closed the goal")))))))
+
+\\ --- Live ANVIL E-Graph & THORN Trace Bridges ---
+
+(define hol-eg.hol-term?
+  [var _ _] -> true
+  [const _ _] -> true
+  [app _ _] -> true
+  [abs _ _ _] -> true
+  _ -> false)
+
+(define hol-eg.nat-literal
+  0 -> (hol.zero-tm)
+  N -> (if (and (integer? N) (> N 0))
+           (hol.mk-suc (hol-eg.nat-literal (- N 1)))
+           (error "hol-eg.kl-to-nat: expected non-negative integer, got ~S" N)))
+
+\\ Translates an ANVIL KLambda arithmetic term (as recorded in anvil.*egraph-trace*)
+\\ into a HOL nat term. Already-constructed HOL terms pass through unchanged.
+(define hol-eg.kl-to-nat
+  Tm -> Tm where (hol-eg.hol-term? Tm)
+  N -> (hol-eg.nat-literal N) where (integer? N)
+  X -> (hol.mk-var X nat) where (symbol? X)
+  [+ A B] -> (hol.mk-add (hol-eg.kl-to-nat A) (hol-eg.kl-to-nat B))
+  [* A B] -> (hol.mk-mul (hol-eg.kl-to-nat A) (hol-eg.kl-to-nat B))
+  [suc A] -> (hol.mk-suc (hol-eg.kl-to-nat A))
+  Tm -> (error "hol-eg.kl-to-nat: unsupported expression ~S" Tm))
+
+\\ Builds a hol.replay-chain certificate for a single [From To] rewrite step.
+(define hol-eg.cert-for-pair
+  From To Rules ->
+    (let Lhs (hol-eg.kl-to-nat From)
+         Rhs (hol-eg.kl-to-nat To)
+      (if (hol.alpha-eq? Lhs Rhs)
+          [[refl Lhs]]
+          (let Cert (hol-eg.run-egraph-search Lhs Rhs Rules)
+            (if (empty? Cert)
+                (error "hol-eg.replay-rewrite-trace: unjustified rewrite step ~S -> ~S" From To)
+                Cert)))))
+
+\\ Translates a list of independent ANVIL [From To] rewrite pairs (anvil.*egraph-trace*)
+\\ into kernel-checked equality theorems, rejecting any unjustified rewrite step.
+(define hol-eg.replay-rewrite-pairs
+  [] _ -> (error "hol-eg.replay-rewrite-pairs: empty trace")
+  [[From To]] Rules ->
+    (let Lhs (hol-eg.kl-to-nat From)
+         Rhs (hol-eg.kl-to-nat To)
+         Cert (hol-eg.cert-for-pair From To Rules)
+         Th (hol-eg.check-goal-thm (hol.replay-chain Cert) (hol.mk-eq Lhs Rhs))
+      [Th])
+  [[From To] | Rest] Rules ->
+    (let Lhs (hol-eg.kl-to-nat From)
+         Rhs (hol-eg.kl-to-nat To)
+         Cert (hol-eg.cert-for-pair From To Rules)
+         Th (hol-eg.check-goal-thm (hol.replay-chain Cert) (hol.mk-eq Lhs Rhs))
+      [Th | (hol-eg.replay-rewrite-pairs Rest Rules)])
+  [Bad | _] _ ->
+    (error "hol-eg.replay-rewrite-pairs: malformed step ~S" Bad))
+
+(define hol-eg.build-trace-cert
+  [[From To]] Rules -> (hol-eg.cert-for-pair From To Rules)
+  [[From To] | [[NextFrom NextTo] | Rest]] Rules ->
+    (let Rhs (hol-eg.kl-to-nat To)
+         NLhs (hol-eg.kl-to-nat NextFrom)
+      (if (hol.alpha-eq? Rhs NLhs)
+          (append (hol-eg.cert-for-pair From To Rules)
+                  (hol-eg.build-trace-cert [[NextFrom NextTo] | Rest] Rules))
+          (error "hol-eg.replay-rewrite-trace: discontinuous step ~S -> ~S" To NextFrom)))
+  [Bad | _] _ ->
+    (error "hol-eg.replay-rewrite-trace: malformed step ~S" Bad)
+  Bad _ ->
+    (error "hol-eg.replay-rewrite-trace: malformed trace ~S" Bad))
+
+(define hol-eg.last-pair
+  [P] -> P
+  [_ | Rest] -> (hol-eg.last-pair Rest))
+
+\\ Translates a chained ANVIL [From To] rewrite trace [[t0 t1] [t1 t2] ...]
+\\ into a single hol.replay-chain certificate and returns the kernel-checked
+\\ theorem |- t0 = tk. Rejects empty, discontinuous, malformed, or unjustified traces.
+(define hol-eg.replay-rewrite-trace
+  [] _ -> (error "hol-eg.replay-rewrite-trace: empty trace")
+  Trace Rules ->
+    (if (not (cons? Trace))
+        (error "hol-eg.replay-rewrite-trace: expected trace list, got ~S" Trace)
+        (let Cert (hol-eg.build-trace-cert Trace Rules)
+             First (hd Trace)
+             Last (hol-eg.last-pair Trace)
+             Lhs (hol-eg.kl-to-nat (hd First))
+             Rhs (hol-eg.kl-to-nat (hd (tl Last)))
+          (hol-eg.check-goal-thm (hol.replay-chain Cert) (hol.mk-eq Lhs Rhs)))))
+
+\\ Replays a THORN proof trace through hol.replay-horn-proof and verifies that
+\\ the resulting theorem has no hypotheses and matches TargetFormula.
+(define hol-eg.replay-thorn-trace
+  [] _ -> (error "hol-eg.replay-thorn-trace: empty trace")
+  Trace TargetFormula ->
+    (let Th (hol.replay-horn-proof Trace)
+      (if (and (empty? (hol.thm-hyps Th))
+               (hol.alpha-eq? (hol.thm-concl Th) TargetFormula))
+          Th
+          (error "hol-eg.replay-thorn-trace: trace did not close target formula"))))

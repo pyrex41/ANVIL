@@ -30,6 +30,14 @@
           D (hol.mk-var d nat)
           P (hol.mk-var p bool)
           Q (hol.mk-var q bool)
+          R (hol.mk-var r bool)
+          S (hol.mk-var s complex)
+          SeqA (hol.mk-var sa [fun nat rat])
+          SeqB (hol.mk-var sb [fun nat rat])
+          RA (hol.mk-var ra real)
+          RB (hol.mk-var rb real)
+          RC (hol.mk-var rc real)
+          RD (hol.mk-var rd real)
           Rules [(hol.prove-add-right-zero X)
                  (hol.prove-add-comm X Y)]
        [
@@ -44,7 +52,7 @@
            (freeze (hol.r-inst-type [[[tyvar tvar-a] nat]]
                      (hol.r-refl (hol.mk-var v [tyvar tvar-a])))))
 
-         \\ --- Conservative Definitions & Classical Logic ---
+         \\ --- Conservative Definitions & Derived Classical Logic ---
          (hol-test.assert-ok "classical-logic-defs"
            (freeze (let TDef (hol.def-true)
                         _ (hol.prove-true TDef)
@@ -54,6 +62,42 @@
                         _ (hol.def-false)
                         _ (hol.def-not)
                      ok)))
+         (hol-test.assert-true "derived-conj-intro-elim"
+           (let ThP (hol.r-assume P)
+                ThQ (hol.r-assume Q)
+                ThPQ (hol.conj-intro ThP ThQ)
+                ThL (hol.conj-eliml ThPQ)
+                ThR (hol.conj-elimr ThPQ)
+             (and (hol.alpha-eq? (hol.thm-concl ThPQ) (hol.mk-and P Q))
+                  (hol.alpha-eq? (hol.thm-concl ThL) P)
+                  (hol.alpha-eq? (hol.thm-concl ThR) Q)
+                  (= (length (hol.thm-hyps ThL)) 2))))
+         (hol-test.assert-true "derived-disch-and-mp"
+           (let ThP (hol.r-assume P)
+                Imp (hol.r-disch P ThP)
+                Res (hol.r-mp Imp (hol.r-assume P))
+             (and (empty? (hol.thm-hyps Imp))
+                  (hol.alpha-eq? (hol.thm-concl Imp) (hol.mk-imp P P))
+                  (hol.alpha-eq? (hol.thm-concl Res) P)
+                  (= (length (hol.thm-hyps Res)) 1))))
+         (hol-test.assert-true "derived-mp-alpha-eq"
+           (let P1 (hol.mk-eq (hol.mk-abs x nat X) (hol.mk-abs x nat X))
+                P2 (hol.mk-eq (hol.mk-abs y nat Y) (hol.mk-abs y nat Y))
+                Imp (hol.r-disch P1 (hol.r-assume Q))
+                Res (hol.r-mp Imp (hol.r-assume P2))
+             (hol.alpha-eq? (hol.thm-concl Res) Q)))
+         (hol-test.assert-true "derived-forall-intro-elim"
+           (let EqRefl (hol.r-refl X)
+                AllEq (hol.forall-intro X EqRefl)
+                SpecA (hol.forall-elim A AllEq)
+             (and (empty? (hol.thm-hyps AllEq))
+                  (empty? (hol.thm-hyps SpecA))
+                  (hol.alpha-eq? (hol.thm-concl SpecA) (hol.mk-eq A A)))))
+         (hol-test.assert-true "derived-efq"
+           (let Bot (hol.r-assume (hol.false-tm))
+                ThQ (hol.efq Bot Q)
+             (and (hol.alpha-eq? (hol.thm-concl ThQ) Q)
+                  (= (length (hol.thm-hyps ThQ)) 1))))
          (hol-test.assert-ok "r-new-type-def"
            (freeze (let ClosedInhab (hol.r-refl (hol.zero-tm))
                      (hol.r-new-type-def pos-unit abs-unit rep-unit ClosedInhab))))
@@ -78,7 +122,7 @@
                                    (hol.mk-add B A)
                                    Rules [])))
 
-         \\ --- THORN Horn-Clause Trace Replay ---
+         \\ --- THORN Horn-Clause Trace Replay (including derived disch & mp) ---
          (hol-test.assert-ok "thorn-horn-replay"
            (freeze (let RZero (hol.prove-add-right-zero X)
                         LZero (hol.ax-add-zero X)
@@ -90,16 +134,132 @@
                         Th (hol.replay-horn-proof Trace)
                      (hol-eg.check-goal-thm Th (hol.mk-eq (hol.mk-add A (hol.zero-tm))
                                                           (hol.mk-add (hol.zero-tm) A))))))
+         (hol-test.assert-true "thorn-horn-disch-mp"
+           (let Trace [[assume h1 P]
+                       [assume h2 Q]
+                       [disch imp1 P h2]
+                       [mp res imp1 h1]
+                       [disch final P res]]
+                Th (hol.replay-horn-proof Trace)
+             (and (= (length (hol.thm-hyps Th)) 1)
+                  (hol.alpha-eq? (hol.thm-concl Th) (hol.mk-imp P Q)))))
 
-         \\ --- Number Tower & RH Statement Typecheck ---
+         \\ --- Live ANVIL E-Graph & THORN Trace Bridges ---
+         (hol-test.assert-true "bridge-replay-rewrite-trace"
+           (let Trace [[[+ [+ a b] 0] [+ a b]]
+                       [[+ a b] [+ b a]]]
+                Th (hol-eg.replay-rewrite-trace Trace Rules)
+                Goal (hol.mk-eq (hol.mk-add (hol.mk-add A B) (hol.zero-tm))
+                                (hol.mk-add B A))
+             (and (empty? (hol.thm-hyps Th))
+                  (hol.alpha-eq? (hol.thm-concl Th) Goal))))
+         (hol-test.assert-true "bridge-replay-rewrite-pairs"
+           (let Trace [[[+ a 0] a]
+                       [[+ a b] [+ b a]]]
+                Thms (hol-eg.replay-rewrite-pairs Trace Rules)
+             (and (= (length Thms) 2)
+                  (empty? (hol.thm-hyps (hd Thms)))
+                  (empty? (hol.thm-hyps (hd (tl Thms)))))))
+         (hol-test.assert-ok "bridge-replay-thorn-trace"
+           (freeze (let Trace [[fact rz (hol.prove-add-right-zero X)]
+                               [rewrite s1 rz fwd [[X A]]]]
+                     (hol-eg.replay-thorn-trace
+                       Trace
+                       (hol.mk-eq (hol.mk-add A (hol.zero-tm)) A)))))
+
+         \\ --- Number Tower (conservative int/rat/complex) & Tracked Axioms ---
+         (hol-test.assert-true "number-tower-conservative-defs"
+           (let AxiomsBefore (hol.axioms)
+                _ (hol-num.ax-int-eq A B C D)
+                _ (hol-num.ax-int-add A B C D)
+                _ (hol-num.ax-int-neg A B)
+                _ (hol-num.ax-int-mul A B C D)
+                _ (hol-num.ax-rat-eq (hol-num.mk-int A B) (hol-num.int-one)
+                                     (hol-num.mk-int C D) (hol-num.int-one))
+                _ (hol-num.ax-rat-add (hol-num.mk-int A B) (hol-num.int-one)
+                                      (hol-num.mk-int C D) (hol-num.int-one))
+                _ (hol-num.ax-rat-mul (hol-num.mk-int A B) (hol-num.int-one)
+                                      (hol-num.mk-int C D) (hol-num.int-one))
+                _ (hol-num.ax-re-mk RA RB)
+                _ (hol-num.ax-im-mk RA RB)
+                _ (hol-num.ax-c-add RA RB RC RD)
+                _ (hol-num.ax-c-mul RA RB RC RD)
+                _ (hol-num.ax-c-conj RA RB)
+             (and (element? int (hol.defined-types))
+                  (element? rat (hol.defined-types))
+                  (element? complex (hol.defined-types))
+                  (= AxiomsBefore (hol.axioms)))))
          (hol-test.assert-ok "int-add-comm-and-inv"
            (freeze (let _ (hol-num.prove-int-add-comm A B C D)
                         _ (hol-num.prove-int-add-inv A B)
                      ok)))
+         (hol-test.assert-true "tracked-real-and-zeta-axioms"
+           (let _ (hol-num.ax-real-add SeqA SeqB)
+                _ (hol-num.ax-real-mul SeqA SeqB)
+                _ (hol-num.ax-real-neg SeqA)
+                _ (hol-num.ax-real-eq SeqA SeqB)
+                _ (hol-num.ax-zeta-dirichlet S)
+                Axs (hol.axioms)
+             (and (element? real-add Axs)
+                  (element? real-mul Axs)
+                  (element? real-neg Axs)
+                  (element? real-eq Axs)
+                  (element? zeta-dirichlet Axs))))
+         (hol-test.assert-true "number-tower-no-n-capture"
+           (let N (hol.mk-var n nat)
+                QN (hol-num.mk-rat (hol-num.mk-int N (hol.zero-tm)) (hol-num.int-one))
+                AN [abs k nat QN]
+                SN [app [const nat->c [fun nat complex]] N]
+             (and (element? N (hol.fvars (hol-num.rat-to-real QN)))
+                  (element? N (hol.fvars (hol.thm-concl (hol-num.ax-real-add AN AN))))
+                  (element? N (hol.fvars (hol-num.zeta-series SN))))))
          (hol-test.assert-true "rh-statement-type"
            (= (hol.type-of (hol-num.rh-statement)) [fun complex bool]))
 
          \\ --- Negative Soundness Tests (ALL must be rejected) ---
+         (hol-test.assert-fails "reject-forged-thm-concl"
+           (freeze (hol.thm-concl [thm [] (hol.mk-eq A B)])))
+         (hol-test.assert-fails "reject-forged-thm-hyps"
+           (freeze (hol.thm-hyps [thm [] (hol.mk-eq A B)])))
+         (hol-test.assert-fails "reject-forged-thm-trans"
+           (freeze (hol.r-trans [thm [] (hol.mk-eq A B)] (hol.r-refl B))))
+         (hol-test.assert-fails "reject-forged-thm-eq-mp"
+           (freeze (hol.r-eq-mp [thm [] (hol.mk-eq P Q)] (hol.r-assume P))))
+         (hol-test.assert-fails "reject-forged-thunk-thm"
+           (freeze (hol.thm-concl (freeze [[] (hol.mk-eq A B)]))))
+         (hol-test.assert-fails "reject-valid-thm-with-bogus-arg"
+           (freeze ((hol.r-refl A) bogus-key)))
+         (hol-test.assert-fails "reject-horn-forged-fact"
+           (freeze (hol.replay-horn-proof [[fact f [thm [] (hol.mk-eq A B)]]])))
+         (hol-test.assert-fails "reject-thorn-trace-with-hyps"
+           (freeze (hol-eg.replay-thorn-trace [[assume h P]] P)))
+         (hol-test.assert-fails "reject-empty-rewrite-trace"
+           (freeze (hol-eg.replay-rewrite-trace [] Rules)))
+         (hol-test.assert-fails "reject-malformed-rewrite-trace"
+           (freeze (hol-eg.replay-rewrite-trace [not-a-pair] Rules)))
+         (hol-test.assert-fails "reject-circular-r-new-def"
+           (freeze (hol.r-new-def bad-circ (hol.mk-not (hol.mk-const bad-circ bool)))))
+         (hol-test.assert-fails "reject-redef-builtin-eq"
+           (freeze (hol.r-new-def = (hol.mk-const hol-true bool))))
+         (hol-test.assert-fails "reject-redef-builtin-zero"
+           (freeze (hol.r-new-def 0 (hol.zero-tm))))
+         (hol-test.assert-fails "reject-polymorphic-repty-cantor"
+           (freeze (let PolyC (hol.mk-const poly-w [tyvar tvar-a])
+                     (hol.r-new-type-def bad-cantor abs-can rep-can (hol.r-refl PolyC)))))
+         (hol-test.assert-fails "reject-shadow-builtin-type-nat"
+           (freeze (hol.r-new-type-def nat abs-n2 rep-n2 (hol.r-refl (hol.zero-tm)))))
+         (hol-test.assert-fails "reject-shadow-builtin-type-bool"
+           (freeze (hol.r-new-type-def bool abs-b2 rep-b2 (hol.r-refl (hol.zero-tm)))))
+         (hol-test.assert-fails "reject-forall-intro-free-in-hyps"
+           (freeze (hol.forall-intro X (hol.r-assume (hol.mk-eq X X)))))
+         (hol-test.assert-fails "reject-bad-rewrite-trace-step"
+           (freeze (hol-eg.replay-rewrite-trace [[[+ a b] a]] Rules)))
+         (hol-test.assert-fails "reject-discontinuous-rewrite-trace"
+           (freeze (hol-eg.replay-rewrite-trace [[[+ a 0] a] [[+ b 0] b]] Rules)))
+         (hol-test.assert-fails "reject-thorn-trace-wrong-goal"
+           (freeze (hol-eg.replay-thorn-trace
+                     [[fact rz (hol.prove-add-right-zero X)]]
+                     (hol.mk-eq A B))))
          (hol-test.assert-fails "reject-r-abs-capture"
            (freeze (hol.r-abs X (hol.r-assume (hol.mk-eq X X)))))
          (hol-test.assert-true "reject-alpha-free-vs-bound"
