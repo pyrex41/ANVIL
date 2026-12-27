@@ -14,12 +14,12 @@ Every slice is self-contained, zero-`cheat`, zero-custom-axiom, and checked by a
 | --- | --- | --- | --- |
 | `1A` | Bridge 1 | `cert-v2` advice schema & e-graph/sim metadata in `ANVIL` | Done |
 | `1B` | Bridge 1 | Generic `cert-v1`/`cert-v2` parser, `hopChain_trans`, & multi-function straight-line Futamura unfold checker in `buri` | Done |
-| `1C` | Bridge 1 | Cached HOL4 rewrite theorem table & congruence-walk replay (`AnvilRewriteLib.sml`) | Pending |
-| `1D` | Bridge 1 | Generic `defdata` structural validity predicate & induction checker (`AnvilInductLib.sml`) | Pending |
-| `1E` | Bridge 1 | Generic fuel-clocked simulation theorem for MSG-folded loops (`AnvilSimLib.sml`) | Pending |
+| `1C` | Bridge 1 | Cached HOL4 rewrite theorem table & congruence-walk replay (`AnvilRewriteLib.sml`) | Done |
+| `1D` | Bridge 1 | Generic `defdata` structural validity predicate & induction checker (`AnvilInductLib.sml`) | Done |
+| `1E` | Bridge 1 | Generic fuel-clocked simulation theorem for MSG-folded loops (`AnvilSimLib.sml`) | Done |
 | `2A` | Bridge 2 | Live `.shen0` parser in HOL4 (`buriShen0ParseScript.sml`) + shared-header `value.shen0` proofs | Done |
-| `2B` | Bridge 2 | Shen/0 memory/arena/GC model (`objects.shen0`, `heap.shen0`, `promote.shen0`) & `val_rel` | Pending |
-| `2C` | Bridge 2 | Register bytecode semantics & per-function lowerer validator (`kl_refines_bc`) | Pending |
+| `2B` | Bridge 2 | Shen/0 memory/arena/GC model (`objects.shen0`, `heap.shen0`, `promote.shen0`) & `val_rel` | Done |
+| `2C` | Bridge 2 | Register bytecode semantics & per-function lowerer validator (`kl_refines_bc`) | Done |
 | `2D` | Bridge 2 | ARM64 ISA subset (`buriA64Script.sml`) & `encode-arm.shen0` round-trip decode proofs | Done |
 | `2E` | Bridge 2 | ARM64 JIT block semantics & closed-binary native validator (`AnvilArm64ValScript.sml`) | Pending |
 | `2F` | Bridge 2 | Verified `closed-library` (`.dylib`/`.so` + `.h`) packaging in `forge-verified.sh --shared` | Pending |
