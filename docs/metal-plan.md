@@ -21,9 +21,9 @@ Every slice is self-contained, zero-`cheat`, zero-custom-axiom, and checked by a
 | `2B` | Bridge 2 | Shen/0 memory/arena/GC model (`objects.shen0`, `heap.shen0`, `promote.shen0`) & `val_rel` | Done |
 | `2C` | Bridge 2 | Register bytecode semantics & per-function lowerer validator (`kl_refines_bc`) | Done |
 | `2D` | Bridge 2 | ARM64 ISA subset (`buriA64Script.sml`) & `encode-arm.shen0` round-trip decode proofs | Done |
-| `2E` | Bridge 2 | ARM64 JIT block semantics & closed-binary native validator (`AnvilArm64ValScript.sml`) | Pending |
-| `2F` | Bridge 2 | Verified `closed-library` (`.dylib`/`.so` + `.h`) packaging in `forge-verified.sh --shared` | Pending |
-| `3A` | Composition | End-to-end `spec.kl → ARM64_bytes` composed theorem (`AnvilMetalScript.sml`) | Pending |
+| `2E` | Bridge 2 | ARM64 JIT block semantics & closed-binary native validator (`AnvilArm64ValScript.sml`) | Done |
+| `2F` | Bridge 2 | Verified `closed-library` (`.dylib`/`.so` + `.h`) packaging in `forge-verified.sh --shared` | Done |
+| `3A` | Composition | End-to-end `spec.kl → ARM64_bytes` composed theorem (`AnvilMetalScript.sml`) | Done |
 
 ## Dependency Graph
 
