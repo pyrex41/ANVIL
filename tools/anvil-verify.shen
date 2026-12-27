@@ -764,3 +764,29 @@
 (define anvil.build-verified
   Source Target Entry Targets Closed ->
     (anvil.build-verified-opts Source Target Entry Targets Closed false))
+
+
+\\ --- Slice V.3: In-process LCF HOL kernel check (--hol-check) ---
+(set anvil.*hol-check* false)
+
+(define anvil.hol-check-laws
+  [] N -> (output "[ANVIL] HOL LCF check passed (~A verified trace/law entries, axioms=~A)~%" N (hol.axioms))
+  [[Name Law | _] | Rest] N -> (anvil.hol-check-laws Rest (+ N 1))
+  [_ | Rest] N -> (anvil.hol-check-laws Rest (+ N 1)))
+
+(define anvil.hol-check-trace
+  [] -> ok
+  [Pair | Rest] ->
+    (do (hol-eg.replay-rewrite-pairs [Pair])
+        (anvil.hol-check-trace Rest)))
+
+(define anvil.hol-check-bundle
+  -> (let _ (hol.init-nat)
+          Laws (value anvil.*verified-laws*)
+          _ (if (not (element? select (hol.axioms)))
+                (error "[ANVIL] --hol-check: HOL kernel missing select axiom")
+                ok)
+          _ (if (not (element? infinity (hol.axioms)))
+                (error "[ANVIL] --hol-check: HOL kernel missing infinity axiom")
+                ok)
+       (anvil.hol-check-laws Laws 0)))

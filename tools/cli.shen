@@ -1,5 +1,5 @@
 (define anvil.cli.usage
-  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--legacy-json] [--emit-shen0 OUT.shen0] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
+  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] [--hol-check] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--legacy-json] [--hol-check] [--emit-shen0 OUT.shen0] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
 
 (define anvil.cli.compile
   ["--cache" | Args] Closed false -> (anvil.cli.compile Args Closed true)
@@ -27,20 +27,23 @@
     (do (set anvil.*buri-bundle-dir* Dir) (anvil.cli.forge Args Closed PrintKL))
   ["--legacy-json" | Args] Closed PrintKL ->
     (do (set anvil.*legacy-json* true) (anvil.cli.forge Args Closed PrintKL))
+  ["--hol-check" | Args] Closed PrintKL ->
+    (do (set anvil.*hol-check* true) (anvil.cli.forge Args Closed PrintKL))
   ["--emit-shen0" OutPath | Args] Closed PrintKL ->
     (do (set anvil.*emit-shen0-path* OutPath) (anvil.cli.forge Args Closed PrintKL))
   [Source "-e" Entry "-o" Target | Fns] Closed PrintKL ->
     (let EntrySym (intern Entry)
          FnSyms (map (fn intern) Fns)
       (anvil.build-verified-opts Source Target EntrySym FnSyms Closed PrintKL))
-    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--emit-shen0" "-e" "-o"]))
-               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--emit-shen0" "-e" "-o"]))
-               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--emit-shen0" "-e" "-o"])))
+    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "-e" "-o"]))
+               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "-e" "-o"]))
+               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "-e" "-o"])))
   _ _ _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
 
 (define anvil.cli.verify
   ["--check-manifest" Path] -> (anvil.check-manifest Path)
   ["--profile" | Args] -> (do (set anvil.*profile-mode* true) (anvil.cli.verify Args))
+  ["--hol-check" | Args] -> (do (set anvil.*hol-check* true) (anvil.cli.verify Args))
   ["--manifest" Path | Args] -> (do (set anvil.*manifest-path* Path) (anvil.cli.verify Args))
   [File] ->
     (let T0 (get-time run)
@@ -59,6 +62,7 @@
          _ (if (value anvil.*profile-mode*)
                (output "[ANVIL] Profile (ms): load=~S total=~S~%" LoadMs LoadMs)
                ok)
+         _ (if (value anvil.*hol-check*) (anvil.hol-check-bundle) ok)
       (anvil.write-manifest (value anvil.*manifest-path*) "verify" File "" "" false))
     where (not (element? File ["--profile" "--manifest"]))
   _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))

@@ -108,6 +108,16 @@ PYH
   else
     shasum -a 256 "$OUT_ABS" > "$CODE_HASH_FILE"
   fi
+  # Optional/default HOL4 K14 proof over the actual emitted ARM64 bytes when BURI_PROVE=1 and factor_fold is exported.
+  if [[ "${BURI_PROVE:-1}" == "1" && "$TARGET" == *arm64* && -f "$BURI_DIR/atlas/integration/AnvilBinaryVerifyScript.sml" ]]; then
+    if python3 -B "$BURI_DIR/scripts/extract-arm64-code.py" "$OUT_ABS" --symbol anvil_fn_factor_fold --emit-sexp "$S0_WORK/factor_fold.arm64.kl" >/dev/null 2>&1; then
+      cp "$BURI_DIR/atlas/integration/AnvilBinaryVerifyScript.sml" "$S0_WORK/"
+      HOL_BIN="${HOL4_ROOT:-$BURI_DIR/.tools/hol4-k14}/bin"
+      (cd "$S0_WORK" && "$HOL_BIN/Holmake" -I "$BURI_DIR/hol4/shen0" -I "$BURI_DIR/_build/anvil/base" --no_prereqs -j1 AnvilBinaryVerifyTheory.uo) >/dev/null
+      (cd "$S0_WORK" && { printf 'val _ = loadPath := "%s/hol4/shen0" :: "%s/_build/anvil/base" :: !loadPath;\n' "$BURI_DIR" "$BURI_DIR"; cat "$BURI_DIR/atlas/integration/anvil_binary_audit.sml"; } | "$HOL_BIN/hol" | grep -qx "ANVIL_BINARY_VERIFY_OK")
+      echo "[ANVIL] Verified emitted ARM64 binary bytes in HOL4 K14"
+    fi
+  fi
   echo "[ANVIL] Emitted zero-runtime Shen/0 library: $OUT"
   exit 0
 fi

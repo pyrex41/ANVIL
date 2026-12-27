@@ -477,6 +477,46 @@ def _nondominated(eligible: list[dict]) -> list[str]:
     return frontier
 
 
+
+
+def load_counterexample_bank(bank_path: Path) -> list[dict]:
+    """Load persisted shrunk counterexamples from counterexamples.json."""
+    if not bank_path.is_file():
+        return []
+    try:
+        data = json.loads(bank_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_counterexample_bank(bank_path: Path, entries: list[dict]) -> None:
+    """Persist deduplicated shrunk counterexamples."""
+    bank_path.parent.mkdir(parents=True, exist_ok=True)
+    seen = set()
+    dedup = []
+    for e in entries:
+        key = json.dumps(e, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            dedup.append(e)
+    bank_path.write_text(json.dumps(dedup, indent=2) + "\n", encoding="utf-8")
+
+
+def replay_counterexample_bank(bank: list[dict], fn_name: str, eval_fn) -> dict | None:
+    """Replay persisted counterexamples (<1ms); return first failing entry or None."""
+    for entry in bank:
+        if entry.get("fn") not in (None, fn_name):
+            continue
+        args = entry.get("args", [])
+        expected = entry.get("expected")
+        actual = eval_fn(fn_name, args)
+        if actual != expected:
+            return {"source": "counterexample-bank", "fn": fn_name, "args": args,
+                    "expected": expected, "actual": actual}
+    return None
+
+
 def pareto_frontier(candidates: list[dict]) -> tuple[list[str], list[str]]:
     proven = [c for c in candidates if c["state"] == "proven" and c.get("profile")]
     eligible = [c for c in candidates if c["state"] in ("proof_pending", "proven") and c.get("profile")]

@@ -24,7 +24,7 @@ build/prover: $(DEPS_STAMP) tests/anvil-setup.shen tools/anvil-memo.shen tools/a
 	  -l "$(abspath tools/anvil-maude.shen)" -l "$(abspath tools/anvil-complete.shen)" \
 	  -l "$(abspath tools/anvil-manifest.shen)" \
 	  -l "$(abspath tools/anvil-futamura.shen)" -l "$(abspath tools/anvil-verify.shen)" \
-	  -l "$(abspath tools/anvil-plan.shen)" -l "$(abspath tools/anvil-planner.shen)" -l "$(abspath tools/anvil-shen0.shen)" \
+	  -l "$(abspath tools/anvil-plan.shen)" -l "$(abspath tools/anvil-planner.shen)" -l "$(abspath tools/hol-kernel.shen)" -l "$(abspath tools/hol-egraph.shen)" -l "$(abspath tools/hol-numbers.shen)" -l "$(abspath tools/hol-smt.shen)" -l "$(abspath tools/anvil-shen0.shen)" \
 	  -l "$(abspath tools/cli.shen)" -e '(anvil.memo.enable)' -e '(shen-jit.save-executable "$(abspath $@).tmp" [])' >/dev/null
 	mv "$@.tmp" "$@"
 
