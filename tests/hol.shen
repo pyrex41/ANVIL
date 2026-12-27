@@ -501,6 +501,54 @@
            (freeze (hol.r-new-spec bad-spec-f [thm [] (hol.mk-eq A A)])))
          (hol-test.assert-fails "reject-select-ax-type-mismatch"
            (freeze (hol.select-ax-inst [abs n nat (hol.true-tm)] P)))
+         (hol-test.assert-true "smt-adds-no-axioms"
+           (let Before (hol.axioms)
+                R1 [row 3 [[1 1]]]
+                R2 [row -4 [[1 -1]]]
+                _ (hol-smt.prove [R1 R2] [refutation [[1 [[1 1] [2 1]]]]])
+             (= (hol.axioms) Before)))
+         (hol-test.assert-true "smt-farkas-refutation"
+           (let R1 [row 3 [[1 1]]]
+                R2 [row -4 [[1 -1]]]
+                Th (hol-smt.prove [R1 R2] [refutation [[1 [[1 1] [2 1]]]]])
+             (empty? (hol.thm-hyps Th))))
+         (hol-test.assert-true "smt-farkas-weighted-multivar"
+           (let R1 [row 2 [[1 1] [2 1]]]
+                R2 [row 1 [[1 1] [2 -1]]]
+                R3 [row -5 [[1 -2]]]
+                Th (hol-smt.prove [R1 R2 R3] [refutation [[1 [[1 1] [2 1] [3 1]]]]])
+             (empty? (hol.thm-hyps Th))))
+         (hol-test.assert-true "smt-gomory-parity-cut"
+           (let R1 [row 3 [[1 2]]]
+                R2 [row -3 [[1 -2]]]
+                Th (hol-smt.prove [R1 R2] [refutation [[2 [[1 1]]] [2 [[2 1]]] [1 [[-1 1] [-2 1]]]]])
+             (empty? (hol.thm-hyps Th))))
+         (hol-test.assert-true "smt-split-disjunction"
+           (let R1 [row -3 [[1 -1]]]
+                Th (hol-smt.prove-split [R1] [[[row 1 [[1 1]]] [row 2 [[1 1]]]]]
+                     [split 1 [[refutation [[1 [[1 1] [2 1]]]]]
+                               [refutation [[1 [[1 1] [2 1]]]]]]])
+             (empty? (hol.thm-hyps Th))))
+         (hol-test.assert-fails "reject-smt-nondividing-divisor"
+           (freeze (let R1 [row 3 [[1 2]]]
+                        R2 [row -3 [[1 -2]]]
+                     (hol-smt.prove [R1 R2] [refutation [[3 [[1 1]]] [2 [[2 1]]] [1 [[-1 1] [-2 1]]]]]))))
+         (hol-test.assert-fails "reject-smt-zero-divisor"
+           (freeze (let R1 [row 3 [[1 2]]]
+                        R2 [row -3 [[1 -2]]]
+                     (hol-smt.prove [R1 R2] [refutation [[0 [[1 1]]]]]))))
+         (hol-test.assert-fails "reject-smt-negative-multiplier"
+           (freeze (let R1 [row 3 [[1 1]]]
+                        R2 [row -4 [[1 -1]]]
+                     (hol-smt.prove [R1 R2] [refutation [[1 [[1 1] [2 -1]]]]]))))
+         (hol-test.assert-fails "reject-smt-nonneg-final-bound"
+           (freeze (let R1 [row 3 [[1 1]]]
+                        R2 [row -3 [[1 -1]]]
+                     (hol-smt.prove [R1 R2] [refutation [[1 [[1 1] [2 1]]]]]))))
+         (hol-test.assert-fails "reject-smt-bad-split-count"
+           (freeze (let R1 [row -3 [[1 -1]]]
+                     (hol-smt.prove-split [R1] [[[row 1 [[1 1]]] [row 2 [[1 1]]]]]
+                       [split 1 [[refutation [[1 [[1 1] [2 1]]]]]]]))))
          (hol-test.assert-fails "reject-r-induct-nat-wrong-target-type"
            (freeze (let Base (hol.ax-add-zero (hol.zero-tm))
                         IH (hol.r-assume (hol.mk-eq (hol.mk-add X (hol.zero-tm)) X))

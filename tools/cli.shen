@@ -1,5 +1,5 @@
 (define anvil.cli.usage
-  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--legacy-json] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
+  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--legacy-json] [--emit-shen0 OUT.shen0] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
 
 (define anvil.cli.compile
   ["--cache" | Args] Closed false -> (anvil.cli.compile Args Closed true)
@@ -27,13 +27,15 @@
     (do (set anvil.*buri-bundle-dir* Dir) (anvil.cli.forge Args Closed PrintKL))
   ["--legacy-json" | Args] Closed PrintKL ->
     (do (set anvil.*legacy-json* true) (anvil.cli.forge Args Closed PrintKL))
+  ["--emit-shen0" OutPath | Args] Closed PrintKL ->
+    (do (set anvil.*emit-shen0-path* OutPath) (anvil.cli.forge Args Closed PrintKL))
   [Source "-e" Entry "-o" Target | Fns] Closed PrintKL ->
     (let EntrySym (intern Entry)
          FnSyms (map (fn intern) Fns)
       (anvil.build-verified-opts Source Target EntrySym FnSyms Closed PrintKL))
-    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "-e" "-o"]))
-               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "-e" "-o"]))
-               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "-e" "-o"])))
+    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--emit-shen0" "-e" "-o"]))
+               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--emit-shen0" "-e" "-o"]))
+               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--emit-shen0" "-e" "-o"])))
   _ _ _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
 
 (define anvil.cli.verify
@@ -69,6 +71,8 @@
   ["solve" "--cache" File] -> (do (anvil.memo.configure auto auto auto) (anvil.maude.enable) (load File))
   ["solve" File] -> (do (anvil.maude.enable) (load File)) where (not (= File "--cache"))
   ["verify" | Args] -> (anvil.cli.verify Args)
+  ["lower-shen0" InKl OutS0 Platform | Fns] ->
+    (anvil.s0.lower-kl-file InKl OutS0 Platform (map (fn intern) Fns))
   ["forge" | Args] -> (anvil.cli.forge Args false false)
   _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
 

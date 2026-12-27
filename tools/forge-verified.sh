@@ -9,13 +9,17 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: forge-verified.sh [--shared] SOURCE ENTRY OUT BUNDLE_DIR [FN ...]" >&2
+  echo "usage: forge-verified.sh [--shared|--shen0-lib] SOURCE ENTRY OUT BUNDLE_DIR [FN ...]" >&2
   exit 2
 }
 
 SHARED=0
+SHEN0_LIB=0
 if [[ $# -ge 1 && "$1" == "--shared" ]]; then
   SHARED=1
+  shift
+elif [[ $# -ge 1 && "$1" == "--shen0-lib" ]]; then
+  SHEN0_LIB=1
   shift
 fi
 
@@ -44,6 +48,68 @@ mkdir -p "$BUNDLE"
 make -C "$BURI_DIR" anvil-check ANVIL_BUNDLE="$BUNDLE"
 if [[ "${BURI_PROVE:-1}" == "1" ]]; then
   make -C "$BURI_DIR" anvil-prove ANVIL_BUNDLE="$BUNDLE"
+fi
+
+# 3a. --shen0-lib mode: zero-VM, zero-GC native .dylib/.so via direct KLambda -> .shen0 lowering.
+if [[ "$SHEN0_LIB" -eq 1 ]]; then
+  FALLBACK_JIT_REPO="${SHEN_JIT_REPO:-$ROOT/../shen-jit}"
+  if [[ -f "$JIT_DIR/tools/shen0/shared.shen" ]]; then
+    SHEN_JIT_ROOT="$JIT_DIR"
+  elif [[ -f "$FALLBACK_JIT_REPO/tools/shen0/shared.shen" ]]; then
+    SHEN_JIT_ROOT="$FALLBACK_JIT_REPO"
+  else
+    echo "[ANVIL] --shen0-lib requires tools/shen0/shared.shen (set SHEN_JIT_REPO)" >&2
+    exit 1
+  fi
+  os=$(uname -s); arch=$(uname -m)
+  case "${os}:${arch}" in
+    Darwin:arm64) TARGET="macos-arm64"; PLATFORM="macos" ;;
+    Linux:aarch64|Linux:arm64) TARGET="linux-arm64"; PLATFORM="linux" ;;
+    Linux:x86_64|Linux:amd64) TARGET="linux-x86-64"; PLATFORM="linux" ;;
+    *) echo "[ANVIL] Unsupported platform for --shen0-lib: ${os}/${arch}" >&2; exit 1 ;;
+  esac
+  TARGET="${SHEN0_TARGET:-$TARGET}"
+  OUT_ABS=$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$OUT")
+  OUT_DIR=$(dirname "$OUT_ABS")
+  OUT_BASE=$(basename "$OUT_ABS")
+  OUT_STEM="${OUT_BASE%.*}"
+  HEADER_ABS="$OUT_DIR/$OUT_STEM.h"
+  mkdir -p "$OUT_DIR"
+  S0_WORK=$(mktemp -d "${TMPDIR:-/tmp}/anvil-shen0.XXXXXX")
+  trap 'rm -rf "$S0_WORK"' EXIT
+  "$ANVIL_BIN" lower-shen0 "$BUNDLE/residual.kl" "$S0_WORK/module.shen0" "$PLATFORM" "$@"
+  cp "$S0_WORK/module.shen0" "$BUNDLE/module.shen0"
+  (
+    cd "$SHEN_JIT_ROOT"
+    unset SHEN_JIT_IMAGE
+    SHEN_JIT_PATH=lib "$STLIB" script tools/shen0/shared.shen --smt "$TARGET" "$S0_WORK/module.shen0" "$OUT_ABS" >/dev/null
+  )
+  if [[ "$TARGET" == "macos-arm64" ]] && command -v codesign >/dev/null 2>&1; then
+    codesign -s - -f "$OUT_ABS" >/dev/null 2>&1
+  fi
+  python3 - "$S0_WORK/module.shen0" "$HEADER_ABS" <<'PYH'
+import re, sys
+src = open(sys.argv[1], "r", encoding="utf-8").read()
+exports = re.findall(r'\(c-export\s+"([A-Za-z_][A-Za-z0-9_]*)"\s+([A-Za-z0-9_.-]+)\)', src)
+lines = ["#pragma once", "#include <stdint.h>", "#ifdef __cplusplus", 'extern "C" {', "#endif"]
+for cname, wname in exports:
+    m = re.search(rf'\(define\s+{re.escape(wname)}\s+\{{([^}}]+)\}}', src)
+    arity = m.group(1).count("-->") if m else 1
+    params = ", ".join(f"int64_t a{i}" for i in range(arity))
+    lines.append(f"int64_t {cname}({params});")
+lines += ["#ifdef __cplusplus", "}", "#endif", ""]
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(lines))
+PYH
+  CODE_HASH_FILE="$OUT.code.sha256"
+  if [[ "$TARGET" == *arm64* && -f "$BURI_DIR/scripts/extract-arm64-code.py" ]]; then
+    text_sha=$(python3 -B "$BURI_DIR/scripts/extract-arm64-code.py" "$OUT_ABS" | \
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["text_sha256"])')
+    printf '%s  %s\n' "$text_sha" "$OUT" > "$CODE_HASH_FILE"
+  else
+    shasum -a 256 "$OUT_ABS" > "$CODE_HASH_FILE"
+  fi
+  echo "[ANVIL] Emitted zero-runtime Shen/0 library: $OUT"
+  exit 0
 fi
 
 # 3. Default mode: closed standalone executable.

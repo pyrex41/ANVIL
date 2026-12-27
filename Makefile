@@ -5,7 +5,7 @@ THORN := $(KERNEL_DIR)/lib/thorn
 STLIB := $(JIT_DIR)/shen-jit-stlib
 DEPS_STAMP := $(if $(filter .deps/jit,$(JIT_DIR)),.deps/ready,)
 BENCH := $(PYTHON) -B tests/bench/anvil_compile.py
-ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-manifest.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen
+ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-manifest.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen tools/anvil-shen0.shen
 
 .PHONY: all deps test test-cli test-anvil test-hol test-image test-properties bench clean
 all: build/anvil
@@ -24,7 +24,7 @@ build/prover: $(DEPS_STAMP) tests/anvil-setup.shen tools/anvil-memo.shen tools/a
 	  -l "$(abspath tools/anvil-maude.shen)" -l "$(abspath tools/anvil-complete.shen)" \
 	  -l "$(abspath tools/anvil-manifest.shen)" \
 	  -l "$(abspath tools/anvil-futamura.shen)" -l "$(abspath tools/anvil-verify.shen)" \
-	  -l "$(abspath tools/anvil-plan.shen)" -l "$(abspath tools/anvil-planner.shen)" \
+	  -l "$(abspath tools/anvil-plan.shen)" -l "$(abspath tools/anvil-planner.shen)" -l "$(abspath tools/anvil-shen0.shen)" \
 	  -l "$(abspath tools/cli.shen)" -e '(anvil.memo.enable)' -e '(shen-jit.save-executable "$(abspath $@).tmp" [])' >/dev/null
 	mv "$@.tmp" "$@"
 
@@ -43,8 +43,8 @@ test-cli: build/anvil
 test-anvil: build/anvil
 	$(PYTHON) -B tests/anvil.py
 
-test-hol: $(DEPS_STAMP) tools/hol-kernel.shen tools/hol-egraph.shen tools/hol-numbers.shen tests/hol.shen
-	"$(abspath $(STLIB))" eval -l "$(abspath tools/hol-kernel.shen)" -l "$(abspath tools/hol-egraph.shen)" -l "$(abspath tools/hol-numbers.shen)" -l "$(abspath tests/hol.shen)"
+test-hol: $(DEPS_STAMP) tools/hol-kernel.shen tools/hol-egraph.shen tools/hol-numbers.shen tools/hol-smt.shen tests/hol.shen
+	"$(abspath $(STLIB))" eval -l "$(abspath tools/hol-kernel.shen)" -l "$(abspath tools/hol-egraph.shen)" -l "$(abspath tools/hol-numbers.shen)" -l "$(abspath tools/hol-smt.shen)" -l "$(abspath tests/hol.shen)"
 
 test-image: build/prover
 	$(BENCH) --rounds 1

@@ -986,4 +986,8 @@
                (write-to-file CertPath
                  (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest CertKlDigest Targets VariantFiles))
                ok)
+         _ (if (= (value anvil.*emit-shen0-path*) "")
+               ok
+               (anvil.s0.lower-kl-file ResPath (value anvil.*emit-shen0-path*) "macos"
+                 (map (fn hd) Targets)))
       (do (output "[ANVIL] Wrote Buri bundle ~A~%" Dir) ok)))
