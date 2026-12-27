@@ -6,7 +6,8 @@
 \\
 \\ int, rat, real, and complex are ALL defined conservatively using
 \\ hol.r-new-type-def and hol.r-new-def with zero number-tower axioms.
-\\ The sole remaining analysis axiom is zeta-dirichlet (tracked in hol.axioms).
+\\ The sole remaining analysis axiom is zeta-dirichlet (tracked in hol.axioms
+\\ alongside the two foundational HOL axioms infinity and select).
 
 (set hol-num.*defs* [])
 
@@ -308,7 +309,7 @@
 
 \\ --- Rationals (rat) as non-zero denominator subtype of Pairs of int ---
 \\ Predicate: (\r. ~ (int= (snd r) int-zero))
-\\ Witness:   (mk-pair int int-one int-one), proved using peano-suc-neq-zero.
+\\ Witness:   (mk-pair int int-one int-one), proved using derived ax-suc-neq-zero.
 
 (define hol-num.rat-rep-ty -> (hol-num.pair-ty int))
 (define hol-num.abs-rat-tm -> [const abs-rat [fun (hol-num.rat-rep-ty) rat]])

@@ -440,31 +440,65 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     if "failed Tarver (datatype plan) typecheck" not in out:
         raise SystemExit(f"expected Tarver (datatype plan) to reject smuggled axiom, got:\n{out}")
 
-    # 8. Buri proof-carrying bundle for factor.shen (factor-expr, factor-comm, factor-fold).
-    def check_bundle_digests(bundle_dir, src_path):
+    # 8. Buri proof-carrying bundle for factor.shen (cert-v3 pure S-expr, no certificate.json by default).
+    def check_bundle_digests(bundle_dir, src_path, expect_legacy_json=False):
         spec_p = bundle_dir / "spec.kl"
         res_p = bundle_dir / "residual.kl"
+        entry_p = bundle_dir / "entry.kl"
+        cert_kl_p = bundle_dir / "cert.kl"
         cert_p = bundle_dir / "certificate.json"
-        for p in (spec_p, res_p, cert_p):
+        for p in (spec_p, res_p, entry_p, cert_kl_p):
             if not p.is_file():
                 raise SystemExit(f"missing bundle file: {p}")
+        if expect_legacy_json:
+            if not cert_p.is_file():
+                raise SystemExit(f"missing legacy certificate.json in {bundle_dir}")
+        elif cert_p.exists():
+            raise SystemExit(f"unexpected certificate.json without --legacy-json in {bundle_dir}")
         spec_b = spec_p.read_bytes()
         res_b = res_p.read_bytes()
+        entry_b = entry_p.read_bytes()
+        cert_kl_b = cert_kl_p.read_bytes()
         spec_t = spec_b.decode()
         res_t = res_b.decode()
+        cert_kl_t = cert_kl_b.decode()
         if "[" in spec_t or "[" in res_t:
             raise SystemExit(f"expected parenthesized KLambda without '[' in {bundle_dir}:\nspec:\n{spec_t}\nres:\n{res_t}")
-        cert = json.loads(cert_p.read_text())
-        if cert.get("format") != "anvil-buri-bundle-1":
-            raise SystemExit(f"unexpected bundle format: {cert.get('format')!r}")
-        if cert.get("spec_kl_digest") != f"sha256:{hashlib.sha256(spec_b).hexdigest()}":
-            raise SystemExit(f"spec_kl_digest mismatch: {cert.get('spec_kl_digest')!r}")
-        if cert.get("residual_kl_digest") != f"sha256:{hashlib.sha256(res_b).hexdigest()}":
-            raise SystemExit(f"residual_kl_digest mismatch: {cert.get('residual_kl_digest')!r}")
+        if "[" in cert_kl_t or "]" in cert_kl_t:
+            raise SystemExit(f"unexpected bracket in cert.kl in {bundle_dir}:\n{cert_kl_t}")
         expected_src = f"sha256:{hashlib.sha256(src_path.read_bytes()).hexdigest()}"
-        if cert.get("source_digest") != expected_src:
-            raise SystemExit(f"source_digest mismatch: {cert.get('source_digest')!r} != {expected_src!r}")
-        return spec_t, res_t, cert
+        expected_spec = f"sha256:{hashlib.sha256(spec_b).hexdigest()}"
+        expected_res = f"sha256:{hashlib.sha256(res_b).hexdigest()}"
+        expected_entry = f"sha256:{hashlib.sha256(entry_b).hexdigest()}"
+        for marker in (
+            "(cert-v3",
+            "(meta",
+            '(format "anvil-buri-bundle-3")',
+            f'(source "{expected_src}")',
+            f'(spec "{expected_spec}")',
+            f'(residual "{expected_res}")',
+            f'(entry "{expected_entry}")',
+            "(targets",
+            "(b-theory",
+        ):
+            if marker not in cert_kl_t:
+                raise SystemExit(f"missing {marker!r} in {cert_kl_p}:\n{cert_kl_t}")
+        cert = None
+        if expect_legacy_json:
+            cert = json.loads(cert_p.read_text())
+            if cert.get("format") != "anvil-buri-bundle-1":
+                raise SystemExit(f"unexpected legacy bundle format: {cert.get('format')!r}")
+            if cert.get("spec_kl_digest") != expected_spec:
+                raise SystemExit(f"spec_kl_digest mismatch: {cert.get('spec_kl_digest')!r}")
+            if cert.get("residual_kl_digest") != expected_res:
+                raise SystemExit(f"residual_kl_digest mismatch: {cert.get('residual_kl_digest')!r}")
+            if cert.get("entry_kl_digest") != expected_entry:
+                raise SystemExit(f"entry_kl_digest mismatch: {cert.get('entry_kl_digest')!r}")
+            if cert.get("cert_kl_digest") != f"sha256:{hashlib.sha256(cert_kl_b).hexdigest()}":
+                raise SystemExit(f"cert_kl_digest mismatch: {cert.get('cert_kl_digest')!r}")
+            if cert.get("source_digest") != expected_src:
+                raise SystemExit(f"source_digest mismatch: {cert.get('source_digest')!r} != {expected_src!r}")
+        return spec_t, res_t, cert_kl_t, cert
 
     factor_bundle = work / "factor-bundle"
     factor_bundle.mkdir()
@@ -473,7 +507,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
               "factor-expr", "factor-comm", "factor-fold", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {factor_bundle}" not in out:
         raise SystemExit(f"missing Buri bundle confirmation for factor.shen:\n{out}")
-    spec_text, res_text, cert = check_bundle_digests(factor_bundle, factor_src)
+    spec_text, res_text, cert_kl_text, _ = check_bundle_digests(factor_bundle, factor_src)
     for fn in ("factor-expr", "factor-comm", "factor-fold"):
         if f"(defun {fn} (" not in spec_text or f"(defun {fn} (" not in res_text:
             raise SystemExit(f"missing {fn} in factor bundle:\nspec:\n{spec_text}\nres:\n{res_text}")
@@ -493,11 +527,22 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         raise SystemExit("spec.kl bytes differed across identical runs (alpha-norm non-determinism)")
     if (factor_bundle / "residual.kl").read_bytes() != (factor_bundle_2 / "residual.kl").read_bytes():
         raise SystemExit("residual.kl bytes differed across identical runs (alpha-norm non-determinism)")
-    cert2 = json.loads((factor_bundle_2 / "certificate.json").read_text())
-    if cert.get("spec_kl_digest") != cert2.get("spec_kl_digest"):
-        raise SystemExit("spec_kl_digest differed across identical runs")
-    if cert.get("residual_kl_digest") != cert2.get("residual_kl_digest"):
-        raise SystemExit("residual_kl_digest differed across identical runs")
+    if (factor_bundle / "cert.kl").read_bytes() != (factor_bundle_2 / "cert.kl").read_bytes():
+        raise SystemExit("cert.kl bytes differed across identical runs (alpha-norm non-determinism)")
+    for marker in ("(cert-v3", "(datatypes", "(laws", "(law mul-dist ",
+                   "(targets", "(target factor-expr", "(target factor-comm",
+                   "(target factor-fold", "(hop sc ", "(hop egraph ",
+                   "(egraph-rewrites (rw ", "(ac ", "+", "*"):
+        if marker not in cert_kl_text:
+            raise SystemExit(f"missing {marker!r} in factor cert.kl:\n{cert_kl_text}")
+
+    # Verify --legacy-json opt-in still emits matching certificate.json.
+    factor_legacy_bundle = work / "factor-legacy-bundle"
+    factor_legacy_bundle.mkdir()
+    run(cli, "forge", "--buri-bundle", factor_legacy_bundle, "--legacy-json",
+        factor_src, "-e", "app-main", "-o", "/dev/null",
+        "factor-expr", "factor-comm", "factor-fold", cwd=work)
+    _, _, _, cert = check_bundle_digests(factor_legacy_bundle, factor_src, expect_legacy_json=True)
     b_ac = cert.get("b_theory", {}).get("ac", [])
     if "+" not in b_ac or "*" not in b_ac:
         raise SystemExit(f"expected + and * in b_theory.ac, got {b_ac!r}")
@@ -512,56 +557,27 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         raise SystemExit(f"expected all factor targets changed: {targets!r}")
     if not target_map["factor-fold"].get("egraph_rewrites"):
         raise SystemExit(f"expected non-empty egraph_rewrites for factor-fold: {target_map['factor-fold']!r}")
-    cert_kl_path = factor_bundle / "cert.kl"
-    if not cert_kl_path.is_file():
-        raise SystemExit(f"missing cert.kl in {factor_bundle}")
-    cert_kl_bytes = cert_kl_path.read_bytes()
-    if cert.get("cert_kl_digest") != f"sha256:{hashlib.sha256(cert_kl_bytes).hexdigest()}":
-        raise SystemExit(f"cert_kl_digest mismatch: {cert.get('cert_kl_digest')!r}")
-    cert_kl_text = cert_kl_bytes.decode()
-    if "[" in cert_kl_text or "]" in cert_kl_text:
-        raise SystemExit(f"unexpected bracket in factor cert.kl:\n{cert_kl_text}")
-    for marker in ("(cert-v2", "(datatypes", "(laws", "(law mul-dist ",
-                   "(target factor-fold", "(hop sc ", "(hop egraph ", "(egraph-rewrites (rw "):
-        if marker not in cert_kl_text:
-            raise SystemExit(f"missing {marker!r} in factor cert.kl:\n{cert_kl_text}")
 
-    # 9. Buri proof-carrying bundle for packet.shen (handle-frame, callee closure + defverified_equations).
+    # 9. Buri proof-carrying bundle for packet.shen (handle-frame, callee closure + cert-v3).
     packet_bundle = work / "packet-bundle"
     packet_bundle.mkdir()
     out = run(cli, "forge", "--buri-bundle", packet_bundle,
               packet_src, "-e", "app-main", "-o", "/dev/null", "handle-frame", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {packet_bundle}" not in out:
         raise SystemExit(f"missing Buri bundle confirmation for packet.shen:\n{out}")
-    pkt_spec_text, pkt_res_text, pkt_cert = check_bundle_digests(packet_bundle, packet_src)
+    pkt_spec_text, pkt_res_text, pkt_cert_kl_text, _ = check_bundle_digests(packet_bundle, packet_src)
     if "(defun rev (" not in pkt_spec_text or "(defun handle-frame (" not in pkt_spec_text:
         raise SystemExit(f"expected rev and handle-frame in packet spec.kl:\n{pkt_spec_text}")
     if pkt_spec_text.index("(defun rev (") >= pkt_spec_text.index("(defun handle-frame ("):
         raise SystemExit(f"expected rev before handle-frame in packet spec.kl:\n{pkt_spec_text}")
     if "(defun handle-frame (" not in pkt_res_text or "(rev " in pkt_res_text:
         raise SystemExit(f"expected rev eliminated in packet residual.kl:\n{pkt_res_text}")
-    pkt_laws = [law.get("name") for law in pkt_cert.get("verified_laws", [])]
-    for law in ("rev-append", "rev-involutive"):
-        if law not in pkt_laws:
-            raise SystemExit(f"expected {law} in packet verified_laws, got {pkt_laws!r}")
-    pkt_eqs = pkt_cert.get("defverified_equations", [])
-    if not any(eq.get("fn") == "rev" for eq in pkt_eqs):
-        raise SystemExit(f"expected defverified_equations for rev in packet bundle, got {pkt_eqs!r}")
-    pkt_cert_kl_path = packet_bundle / "cert.kl"
-    if not pkt_cert_kl_path.is_file():
-        raise SystemExit(f"missing cert.kl in {packet_bundle}")
-    pkt_cert_kl_bytes = pkt_cert_kl_path.read_bytes()
-    if pkt_cert.get("cert_kl_digest") != f"sha256:{hashlib.sha256(pkt_cert_kl_bytes).hexdigest()}":
-        raise SystemExit(f"cert_kl_digest mismatch: {pkt_cert.get('cert_kl_digest')!r}")
-    pkt_cert_kl_text = pkt_cert_kl_bytes.decode()
-    if "[" in pkt_cert_kl_text or "]" in pkt_cert_kl_text:
-        raise SystemExit(f"unexpected bracket in packet cert.kl:\n{pkt_cert_kl_text}")
-    for marker in ("(cert-v2", "(datatypes", "(laws", "(law rev-append ",
-                   "(law rev-involutive ", "(target handle-frame", "(hop sc "):
+    for marker in ("(cert-v3", "(datatypes", "(laws", "(law rev-append ",
+                   "(law rev-involutive ", "(targets", "(target handle-frame", "(hop sc "):
         if marker not in pkt_cert_kl_text:
             raise SystemExit(f"missing {marker!r} in packet cert.kl:\n{pkt_cert_kl_text}")
 
-    # 10. Buri proof-carrying bundle for tree.shen (fast-sum, datatypes + callee closure + defverified_equations).
+    # 10. Buri proof-carrying bundle for tree.shen (fast-sum, datatypes + callee closure + cert-v3).
     tree_bundle_src = shutil.copy(ROOT / "examples/tree.shen", work / "tree-bundle.shen")
     tree_bundle = work / "tree-bundle"
     tree_bundle.mkdir()
@@ -569,7 +585,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
               tree_bundle_src, "-e", "app-main", "-o", "/dev/null", "fast-sum", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {tree_bundle}" not in out:
         raise SystemExit(f"missing Buri bundle confirmation for tree.shen:\n{out}")
-    tree_spec_text, tree_res_text, tree_cert = check_bundle_digests(tree_bundle, tree_bundle_src)
+    tree_spec_text, tree_res_text, tree_cert_kl_text, _ = check_bundle_digests(tree_bundle, tree_bundle_src)
     for callee in ("mirror", "tree-sum"):
         if f"(defun {callee} (" not in tree_spec_text:
             raise SystemExit(f"expected {callee} in tree spec.kl:\n{tree_spec_text}")
@@ -577,17 +593,8 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
             raise SystemExit(f"expected {callee} before fast-sum in tree spec.kl:\n{tree_spec_text}")
     if "mirror" in tree_res_text or "(tree-sum " not in tree_res_text:
         raise SystemExit(f"expected mirror eliminated in tree residual.kl:\n{tree_res_text}")
-    tree_dts = [dt.get("name") for dt in tree_cert.get("datatypes", [])]
-    if "tree" not in tree_dts:
-        raise SystemExit(f"expected tree in datatypes, got {tree_dts!r}")
-    tree_eq_fns = {eq.get("fn") for eq in tree_cert.get("defverified_equations", [])}
-    if not {"mirror", "tree-sum"}.issubset(tree_eq_fns):
-        raise SystemExit(f"expected mirror and tree-sum in defverified_equations, got {tree_eq_fns!r}")
-    tree_cert_kl_text = (tree_bundle / "cert.kl").read_text()
-    if "[" in tree_cert_kl_text or "]" in tree_cert_kl_text:
-        raise SystemExit(f"unexpected bracket in tree cert.kl:\n{tree_cert_kl_text}")
-    for marker in ("(cert-v2", "(datatypes", "(datatype tree (leaf int) (node tree tree))",
-                   "(laws", "(target fast-sum"):
+    for marker in ("(cert-v3", "(datatypes", "(datatype tree (leaf int) (node tree tree))",
+                   "(laws", "(targets", "(target fast-sum"):
         if marker not in tree_cert_kl_text:
             raise SystemExit(f"missing {marker!r} in tree cert.kl:\n{tree_cert_kl_text}")
 
@@ -598,7 +605,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
               fut_src, "-e", "app-main", "-o", "/dev/null", "fast-pipeline", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {fast_bundle}" not in out:
         raise SystemExit(f"missing Buri bundle confirmation for futamura fast-pipeline:\n{out}")
-    fast_spec_text, fast_res_text, fast_cert = check_bundle_digests(fast_bundle, fut_src)
+    fast_spec_text, fast_res_text, _, _ = check_bundle_digests(fast_bundle, fut_src)
     for callee in ("lookup", "scale-add", "run-prog", "fast-pipeline"):
         if f"(defun {callee} (" not in fast_spec_text:
             raise SystemExit(f"expected {callee} in fast-pipeline spec.kl:\n{fast_spec_text}")
@@ -611,24 +618,15 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
               fut_src, "-e", "app-main", "-o", "/dev/null", "run-loop", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {fut_bundle}" not in out:
         raise SystemExit(f"missing Buri bundle confirmation for futamura.shen:\n{out}")
-    fut_spec_text, fut_res_text, fut_cert = check_bundle_digests(fut_bundle, fut_src)
+    fut_spec_text, fut_res_text, fut_cert_kl_text, _ = check_bundle_digests(fut_bundle, fut_src)
     if "(defun exec-loop (" not in fut_spec_text or "(defun run-loop (" not in fut_spec_text:
         raise SystemExit(f"expected exec-loop and run-loop in futamura spec.kl:\n{fut_spec_text}")
     if fut_spec_text.index("(defun exec-loop (") >= fut_spec_text.index("(defun run-loop ("):
         raise SystemExit(f"expected exec-loop before run-loop in futamura spec.kl:\n{fut_spec_text}")
     if "exec-loop_spec" not in fut_res_text or "(defun run-loop (" not in fut_res_text:
         raise SystemExit(f"unexpected futamura residual.kl:\n{fut_res_text}")
-    fut_targets = fut_cert.get("targets", [])
-    if len(fut_targets) != 1 or not fut_targets[0].get("residual_helpers") or not fut_targets[0].get("spec_correspondence"):
-        raise SystemExit(f"expected residual_helpers and spec_correspondence for run-loop: {fut_targets!r}")
-    fut_cert_kl_bytes = (fut_bundle / "cert.kl").read_bytes()
-    if fut_cert.get("cert_kl_digest") != f"sha256:{hashlib.sha256(fut_cert_kl_bytes).hexdigest()}":
-        raise SystemExit(f"cert_kl_digest mismatch: {fut_cert.get('cert_kl_digest')!r}")
-    fut_cert_kl_text = fut_cert_kl_bytes.decode()
-    if "[" in fut_cert_kl_text or "]" in fut_cert_kl_text:
-        raise SystemExit(f"unexpected bracket in futamura cert.kl:\n{fut_cert_kl_text}")
-    for marker in ("(cert-v2", "(datatypes", "(laws", "(law scale-zero ",
-                   "(target run-loop", "(hop sc ", "(sim (exec-loop "):
+    for marker in ("(cert-v3", "(datatypes", "(laws", "(law scale-zero ",
+                   "(targets", "(target run-loop", "(hop sc ", "(sim (exec-loop "):
         if marker not in fut_cert_kl_text:
             raise SystemExit(f"missing {marker!r} in futamura cert.kl:\n{fut_cert_kl_text}")
 

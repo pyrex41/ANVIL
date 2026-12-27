@@ -483,6 +483,60 @@ def pareto_frontier(candidates: list[dict]) -> tuple[list[str], list[str]]:
     return _nondominated(proven), _nondominated(eligible)
 
 
+def _cert_v3_targets_and_form(cert_kl_path: Path) -> tuple[list, set[str]] | None:
+    """Parse cert.kl when it is a cert-v3 S-expression; return (top_form, target_names) or None."""
+    if not cert_kl_path.is_file():
+        return None
+    text = cert_kl_path.read_text(encoding="utf-8")
+    forms = parse_kl_forms(text)
+    if len(forms) != 1 or not isinstance(forms[0], list) or not forms[0] or forms[0][0] != "cert-v3":
+        return None
+    top = forms[0]
+    target_names: set[str] = set()
+    for section in top[1:]:
+        if isinstance(section, list) and section and section[0] == "targets":
+            for entry in section[1:]:
+                if isinstance(entry, list) and len(entry) >= 2 and entry[0] == "target" and isinstance(entry[1], str):
+                    target_names.add(entry[1])
+    return top, target_names
+
+
+def _rewrite_cert_v3_for_candidate(top_form: list, new_res_digest: str) -> str:
+    """Return a cert-v3 S-expr with updated residual digest and stripped stale hop/sim/egraph advice."""
+    new_sections: list = ["cert-v3"]
+    for section in top_form[1:]:
+        if not isinstance(section, list) or not section:
+            continue
+        tag = section[0]
+        if tag == "meta":
+            new_meta: list = ["meta"]
+            for item in section[1:]:
+                if isinstance(item, list) and item and item[0] == "digests":
+                    new_digs: list = ["digests"]
+                    saw_res = False
+                    for dig in item[1:]:
+                        if isinstance(dig, list) and len(dig) == 2 and dig[0] == "residual":
+                            new_digs.append(["residual", KlString(f'"{new_res_digest}"')])
+                            saw_res = True
+                        else:
+                            new_digs.append(dig)
+                    if not saw_res:
+                        new_digs.append(["residual", KlString(f'"{new_res_digest}"')])
+                    new_meta.append(new_digs)
+                else:
+                    new_meta.append(item)
+            new_sections.append(new_meta)
+        elif tag == "targets":
+            new_targets: list = ["targets"]
+            for entry in section[1:]:
+                if isinstance(entry, list) and len(entry) >= 2 and entry[0] == "target" and isinstance(entry[1], str):
+                    new_targets.append(["target", entry[1]])
+            new_sections.append(new_targets)
+        else:
+            new_sections.append(section)
+    return format_kl_form(new_sections) + "\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="1-to-many ANVIL/Buri/Shen-JIT candidate frontier runner.")
     ap.add_argument("source", type=Path)
@@ -517,7 +571,19 @@ def main() -> int:
 
     spec_bytes = (base_bundle / "spec.kl").read_bytes()
     entry_bytes = (base_bundle / "entry.kl").read_bytes()
-    base_cert = json.loads((base_bundle / "certificate.json").read_text(encoding="utf-8"))
+    cert_kl_src = base_bundle / "cert.kl"
+    cert_v3_info = _cert_v3_targets_and_form(cert_kl_src)
+    base_cert = None
+    if cert_v3_info is not None:
+        base_cert_v3_form, base_target_names_set = cert_v3_info
+        base_target_names = base_target_names_set or None
+    else:
+        base_cert_v3_form = None
+        base_cert = json.loads((base_bundle / "certificate.json").read_text(encoding="utf-8"))
+        base_target_names = {
+            t["fn"] for t in base_cert.get("targets", [])
+            if isinstance(t, dict) and isinstance(t.get("fn"), str)
+        } or None
     spec_digest = sha256_prefixed(spec_bytes)
     spec_key = hashlib.sha256(spec_bytes).hexdigest()[:16]
 
@@ -541,11 +607,6 @@ def main() -> int:
         name, path_str = item.split("=", 1)
         candidate_inputs.append((name, Path(path_str).read_bytes()))
 
-    base_target_names = {
-        t["fn"] for t in base_cert.get("targets", [])
-        if isinstance(t, dict) and isinstance(t.get("fn"), str)
-    } or None
-
     records = []
     seen_by_digest: dict[str, dict] = {}
     for name, res_bytes in candidate_inputs:
@@ -554,17 +615,27 @@ def main() -> int:
         (cdir / "spec.kl").write_bytes(spec_bytes)
         (cdir / "residual.kl").write_bytes(res_bytes)
         (cdir / "entry.kl").write_bytes(entry_bytes)
-        cert = dict(base_cert)
         digest = sha256_prefixed(res_bytes)
-        cert["residual_kl_digest"] = digest
-        cert_kl_src = base_bundle / "cert.kl"
-        if name == "anvil-forged" and cert_kl_src.is_file():
-            (cdir / "cert.kl").write_bytes(cert_kl_src.read_bytes())
+        if base_cert_v3_form is not None:
+            if name == "anvil-forged":
+                (cdir / "cert.kl").write_bytes(cert_kl_src.read_bytes())
+            else:
+                (cdir / "cert.kl").write_text(
+                    _rewrite_cert_v3_for_candidate(base_cert_v3_form, digest),
+                    encoding="utf-8",
+                )
+            (cdir / "certificate.json").unlink(missing_ok=True)
         else:
-            cert.pop("cert_kl", None)
-            cert.pop("cert_kl_digest", None)
-            (cdir / "cert.kl").unlink(missing_ok=True)
-        (cdir / "certificate.json").write_text(json.dumps(cert, indent=2) + "\n", encoding="utf-8")
+            assert base_cert is not None
+            cert = dict(base_cert)
+            cert["residual_kl_digest"] = digest
+            if name == "anvil-forged" and cert_kl_src.is_file():
+                (cdir / "cert.kl").write_bytes(cert_kl_src.read_bytes())
+            else:
+                cert.pop("cert_kl", None)
+                cert.pop("cert_kl_digest", None)
+                (cdir / "cert.kl").unlink(missing_ok=True)
+            (cdir / "certificate.json").write_text(json.dumps(cert, indent=2) + "\n", encoding="utf-8")
 
         rec = {
             "id": name,

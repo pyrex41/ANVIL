@@ -1,5 +1,5 @@
 (define anvil.cli.usage
-  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
+  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--legacy-json] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
 
 (define anvil.cli.compile
   ["--cache" | Args] Closed false -> (anvil.cli.compile Args Closed true)
@@ -25,13 +25,15 @@
     (do (set anvil.*manifest-path* Path) (anvil.cli.forge Args Closed PrintKL))
   ["--buri-bundle" Dir | Args] Closed PrintKL ->
     (do (set anvil.*buri-bundle-dir* Dir) (anvil.cli.forge Args Closed PrintKL))
+  ["--legacy-json" | Args] Closed PrintKL ->
+    (do (set anvil.*legacy-json* true) (anvil.cli.forge Args Closed PrintKL))
   [Source "-e" Entry "-o" Target | Fns] Closed PrintKL ->
     (let EntrySym (intern Entry)
          FnSyms (map (fn intern) Fns)
       (anvil.build-verified-opts Source Target EntrySym FnSyms Closed PrintKL))
-    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "-e" "-o"]))
-               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "-e" "-o"]))
-               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "-e" "-o"])))
+    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "-e" "-o"]))
+               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "-e" "-o"]))
+               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "-e" "-o"])))
   _ _ _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
 
 (define anvil.cli.verify

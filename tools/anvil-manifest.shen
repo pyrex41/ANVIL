@@ -9,6 +9,7 @@
 (set anvil.*manifest-path* "")
 (set anvil.*profile-mode* false)
 (set anvil.*buri-bundle-dir* "")
+(set anvil.*legacy-json* false)
 (set anvil.*bundle-targets* [])
 (set anvil.*bundle-spec-defs* [])
 (set anvil.*bundle-variants* [])
@@ -807,6 +808,79 @@
           (cn "(cert-v2)" NL)
           (cn "(cert-v2" (cn NL (cn (anvil.json-join Sections NL) (cn ")" NL)))))))
 
+(define anvil.format-digest-sexp
+  Key Val -> (cn "(" (cn Key (cn " " (cn (anvil.kl->sexp Val) ")")))))
+
+(define anvil.format-meta-sexp
+  SrcDigest SpecDigest ResDigest EntryDigest ->
+    (let NL (anvil.nl)
+         FmtLine (cn "    (format " (cn (anvil.kl->sexp "anvil-buri-bundle-3") ")"))
+         DigEntries [(cn "      " (anvil.format-digest-sexp "source" SrcDigest))
+                     (cn "      " (anvil.format-digest-sexp "spec" SpecDigest))
+                     (cn "      " (anvil.format-digest-sexp "residual" ResDigest))
+                     (cn "      " (anvil.format-digest-sexp "entry" EntryDigest))]
+         DigBlock (cn "    (digests" (cn NL (cn (anvil.json-join DigEntries NL) ")")))
+      (cn "(meta" (cn NL (cn FmtLine (cn NL (cn DigBlock ")")))))))
+
+(define anvil.format-op-list-sexp
+  Tag [] -> (cn "(" (cn Tag ")"))
+  Tag Ops -> (cn "(" (cn Tag (cn " " (cn (anvil.json-join (map (fn anvil.kl->sexp) Ops) " ") ")")))))
+
+(define anvil.format-b-theory-sexp
+  AcOps AssocOps CommOps ->
+    (let NL (anvil.nl)
+         Entries [(cn "    " (anvil.format-op-list-sexp "ac" AcOps))
+                  (cn "    " (anvil.format-op-list-sexp "assoc" AssocOps))
+                  (cn "    " (anvil.format-op-list-sexp "comm" CommOps))]
+      (cn "(b-theory" (cn NL (cn (anvil.json-join Entries NL) ")")))))
+
+(define anvil.format-target-parts-ind
+  Ind F Hops Params SpecCache EgraphTrace ->
+    (let NL (anvil.nl)
+         ChildInd (cn Ind "  ")
+         HopLines (map (/. H (cn ChildInd (anvil.format-hop-sexp H))) Hops)
+         SimLines (map (/. S (cn ChildInd (anvil.format-sim-sexp S))) SpecCache)
+         EgLines (if (empty? EgraphTrace)
+                     []
+                     [(cn ChildInd (anvil.format-egraph-rewrites-sexp F Params EgraphTrace))])
+         Body (append HopLines (append SimLines EgLines))
+      (if (empty? Body)
+          (cn Ind (cn "(target " (cn (str F) ")")))
+          (cn Ind (cn "(target " (cn (str F) (cn NL (cn (anvil.json-join Body NL) ")"))))))))
+
+(define anvil.format-target-entry-ind
+  Ind F Hops [F _ [defun _ Params _] _ _ SpecCache EgraphTrace] ->
+    (anvil.format-target-parts-ind Ind F Hops Params SpecCache EgraphTrace)
+  Ind F Hops _ ->
+    (anvil.format-target-parts-ind Ind F Hops [] [] []))
+
+(define anvil.format-targets-sexp
+  TargetHops Targets ->
+    (let NL (anvil.nl)
+         Entries (map (/. T
+                        (let F (hd T)
+                             Hops (hd (tl T))
+                          (anvil.format-target-entry-ind "    " F Hops (anvil.find-bundle-target F Targets))))
+                      TargetHops)
+      (if (empty? Entries)
+          "(targets)"
+          (cn "(targets" (cn NL (cn (anvil.json-join Entries NL) ")"))))))
+
+(define anvil.format-cert-kl-v3
+  SrcDigest SpecDigest ResDigest EntryDigest TargetHops Targets Datatypes Laws AcOps AssocOps CommOps ->
+    (let NL (anvil.nl)
+         MetaLine (cn "  " (anvil.format-meta-sexp SrcDigest SpecDigest ResDigest EntryDigest))
+         TargetsLine (cn "  " (anvil.format-targets-sexp TargetHops Targets))
+         DtLines (if (empty? Datatypes)
+                     []
+                     [(cn "  " (anvil.format-datatypes-sexp Datatypes))])
+         LawLines (if (empty? Laws)
+                      []
+                      [(cn "  " (anvil.format-laws-sexp Laws))])
+         BLine (cn "  " (anvil.format-b-theory-sexp AcOps AssocOps CommOps))
+         Sections (append [MetaLine TargetsLine] (append DtLines (append LawLines [BLine])))
+      (cn "(cert-v3" (cn NL (cn (anvil.json-join Sections NL) (cn ")" NL))))))
+
 (define anvil.format-cert-kl
   TargetHops ->
     (anvil.format-cert-kl-v2
@@ -887,18 +961,29 @@
          SpecPath (anvil.path-join Dir "spec.kl")
          ResPath (anvil.path-join Dir "residual.kl")
          EntryPath (anvil.path-join Dir "entry.kl")
-         CertKlText (anvil.format-cert-kl (reverse (value anvil.*bundle-hops*)))
          CertKlPath (anvil.path-join Dir "cert.kl")
          CertPath (anvil.path-join Dir "certificate.json")
          _ (write-to-file SpecPath SpecText)
          _ (write-to-file ResPath ResText)
          _ (write-to-file EntryPath EntryText)
-         _ (write-to-file CertKlPath CertKlText)
-         VariantFiles (anvil.write-variant-files Dir ResDefs (value anvil.*bundle-variants*))
+         SrcDigest (anvil.file-digest Source)
          SpecDigest (anvil.str-digest SpecText)
          ResDigest (anvil.str-digest ResText)
          EntryDigest (anvil.str-digest EntryText)
+         CertKlText (anvil.format-cert-kl-v3
+                      SrcDigest SpecDigest ResDigest EntryDigest
+                      (reverse (value anvil.*bundle-hops*))
+                      Targets
+                      (reverse (value anvil.*datatypes*))
+                      (reverse (value anvil.*verified-laws*))
+                      (value anvil.*ac-ops*)
+                      (value anvil.*assoc-ops*)
+                      (value anvil.*comm-ops*))
+         _ (write-to-file CertKlPath CertKlText)
+         VariantFiles (anvil.write-variant-files Dir ResDefs (value anvil.*bundle-variants*))
          CertKlDigest (anvil.str-digest CertKlText)
-         CertText (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest CertKlDigest Targets VariantFiles)
-         _ (write-to-file CertPath CertText)
+         _ (if (value anvil.*legacy-json*)
+               (write-to-file CertPath
+                 (anvil.format-certificate Source Entry Closed SpecDigest ResDigest EntryDigest CertKlDigest Targets VariantFiles))
+               ok)
       (do (output "[ANVIL] Wrote Buri bundle ~A~%" Dir) ok)))

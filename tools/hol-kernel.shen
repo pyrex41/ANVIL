@@ -2,8 +2,10 @@
 \\ LCF-style HOL Light kernel in pure Shen with Morris-style closure-sealed
 \\ theorems (zero leaked sentinels), lexical kernel state (defs/types/axioms/
 \\ logic), conservative definitions with circularity and Cantor guards, derived
-\\ classical logic (including derived r-disch and r-mp), strict Peano induction
-\\ schema, tracked axioms, e-graph proof replay, and THORN Horn-clause replay.
+\\ classical logic (including derived r-disch and r-mp), conservative ind -> nat
+\\ construction (infinity + select axioms, zero Peano axioms), derived
+\\ Peano induction and arithmetic theorems, tracked axioms, e-graph proof
+\\ replay, and THORN Horn-clause replay.
 
 \\ --- List Helpers ---
 
@@ -38,11 +40,11 @@
   [X | Xs] Ys -> (and (element? X Ys) (hol.subset? Xs Ys)))
 
 \\ --- Types & Terms ---
-\\ Types: bool | nat | int | rat | real | complex | [fun A B] | [tyvar Name]
+\\ Types: bool | ind | nat | int | rat | real | complex | [fun A B] | [tyvar Name]
 \\ Terms: [var Name Ty] | [const Name Ty] | [app F X] | [abs Name Ty Body]
 
-(define hol.builtin-consts -> [= 0 suc + *])
-(define hol.builtin-types -> [bool nat fun tyvar])
+(define hol.builtin-consts -> [= @])
+(define hol.builtin-types -> [bool ind fun tyvar])
 
 (define hol.ty-tyvars
   [tyvar N] -> [[tyvar N]]
@@ -198,9 +200,11 @@
 (define hol.true-tm  -> [const hol-true bool])
 (define hol.false-tm -> [const hol-false bool])
 (define hol.and-tm   -> [const conj [fun bool [fun bool bool]]])
+(define hol.or-tm    -> [const disj [fun bool [fun bool bool]]])
 (define hol.imp-tm   -> [const ==> [fun bool [fun bool bool]]])
 (define hol.not-tm   -> [const ~ [fun bool bool]])
 (define hol.forall-tm Ty -> [const ! [fun [fun Ty bool] bool]])
+(define hol.select-tm Ty -> [const @ [fun [fun Ty bool] Ty]])
 
 (define hol.mk-and
   A B ->
@@ -211,6 +215,16 @@
 (define hol.dest-and
   [app [app [const conj _] A] B] -> [A B]
   Tm -> (error "hol.dest-and: not a conjunction: ~S" Tm))
+
+(define hol.mk-or
+  A B ->
+    (if (and (= (hol.type-of A) bool) (= (hol.type-of B) bool))
+        [app [app (hol.or-tm) A] B]
+        (error "hol.mk-or: arguments must have type bool")))
+
+(define hol.dest-or
+  [app [app [const disj _] A] B] -> [A B]
+  Tm -> (error "hol.dest-or: not a disjunction: ~S" Tm))
 
 (define hol.mk-imp
   A B ->
@@ -231,6 +245,12 @@
 (define hol.dest-forall
   [app [const ! [fun [fun Ty bool] bool]] P] -> [Ty P]
   Tm -> (error "hol.dest-forall: not a universal quantification: ~S" Tm))
+
+(define hol.mk-select
+  N Ty Body ->
+    (if (= (hol.type-of Body) bool)
+        [app (hol.select-tm Ty) [abs N Ty Body]]
+        (error "hol.mk-select: body must have type bool")))
 
 (define hol.mk-not
   A ->
@@ -296,6 +316,7 @@
 \\   State[1] = defined types     (pre-seeded with hol.builtin-types)
 \\   State[2] = tracked axioms
 \\   State[3] = cached classical logic theorems
+\\   State[4] = kernel reset epoch counter
 \\ A theorem value is a zero-argument thunk that deposits [Hyps Concl] into
 \\ the private Box and returns ok (no sentinel token is ever returned or passed
 \\ to untrusted code). Box is always reset to NoVal on both normal and error
@@ -307,12 +328,13 @@
 
 (let Box (absvector 1)
      NoVal (/. X X)
-     State (absvector 4)
+     State (absvector 5)
      _ (address-> Box 0 NoVal)
      _ (address-> State 0 (hol.builtin-consts))
      _ (address-> State 1 (hol.builtin-types))
      _ (address-> State 2 [])
      _ (address-> State 3 [])
+     _ (address-> State 4 0)
      MkThm (/. H C
              (let Pair [H C]
                (freeze (do (address-> Box 0 Pair) ok))))
@@ -339,7 +361,7 @@
                 (address-> State 3 [[Key Val] | (<-address State 3)]))
      NewDef (/. Name Rhs
               (let Defs (<-address State 0)
-                (cases (not (symbol? Name))
+                (cases (not (or (symbol? Name) (= Name 0)))
                          (error "hol.r-new-def: constant name must be a symbol")
                        (element? Name Defs)
                          (error "hol.r-new-def: constant ~A already defined or built-in" Name)
@@ -430,12 +452,60 @@
                          [abs p bool [app [app ImpC P] FC]])
                 (do (LogicPut not-def Def)
                     Def)))
+     DefOr (freeze
+             (let P [var p bool]
+                  Q [var q bool]
+                  R [var r bool]
+                  Def (NewDef disj
+                        [abs p bool [abs q bool
+                          (hol.mk-forall r bool
+                            (hol.mk-imp (hol.mk-imp P R)
+                                        (hol.mk-imp (hol.mk-imp Q R) R)))]])
+               (do (LogicPut or-def Def)
+                   Def)))
+     AxSelect (freeze
+                (let Cached (LogicGet select-ax)
+                  (if (not (empty? Cached))
+                      Cached
+                      (let ATy [tyvar tvar-a]
+                           P [var p [fun ATy bool]]
+                           X [var x ATy]
+                           SelP [app (hol.select-tm ATy) P]
+                           Formula (hol.mk-forall p [fun ATy bool]
+                                     (hol.mk-forall x ATy
+                                       (hol.mk-imp [app P X] [app P SelP])))
+                           Th (MkThm [] Formula)
+                        (do (RecordAxiom select)
+                            (LogicPut select-ax Th)
+                            Th)))))
+     AxInfinity (freeze
+                  (let Cached (LogicGet infinity-ax)
+                    (if (not (empty? Cached))
+                        Cached
+                        (let FTy [fun ind ind]
+                             F [var f FTy]
+                             X [var x ind]
+                             Y [var y ind]
+                             OneOne (hol.mk-forall x ind
+                                      (hol.mk-forall y ind
+                                        (hol.mk-imp (hol.mk-eq [app F X] [app F Y])
+                                                    (hol.mk-eq X Y))))
+                             Onto (hol.mk-forall y ind
+                                    (hol.mk-exists x ind
+                                      (hol.mk-eq [app F X] Y)))
+                             Formula (hol.mk-exists f FTy
+                                       (hol.mk-and OneOne (hol.mk-not Onto)))
+                             Th (MkThm [] Formula)
+                          (do (RecordAxiom infinity)
+                              (LogicPut infinity-ax Th)
+                              Th)))))
   (do
     \\ Read-only kernel state accessors (return immutable lists)
     (set hol.*fn-defined-consts* (freeze (<-address State 0)))
     (set hol.*fn-defined-types* (freeze (<-address State 1)))
     (set hol.*fn-axioms* (freeze (<-address State 2)))
     (set hol.*fn-logic-get* LogicGet)
+    (set hol.*fn-kernel-epoch* (freeze (<-address State 4)))
 
     \\ Test-only reset (invalidates prior theorem definitions/assumptions)
     (set hol.*fn-reset-kernel-state*
@@ -443,6 +513,7 @@
                   (address-> State 1 (hol.builtin-types))
                   (address-> State 2 [])
                   (address-> State 3 [])
+                  (address-> State 4 (+ (<-address State 4) 1))
                   ok)))
 
     \\ Theorem accessors
@@ -602,36 +673,7 @@
                  (do (RecordAxiom Name)
                      (MkThm Hyps Concl)))))
 
-    \\ Primitive Peano Induction Schema (for nat)
-    (set hol.*fn-r-induct-nat*
-      (/. Var BaseThm StepThm Target
-        (let V (hol.mk-var Var nat)
-             Z (hol.zero-tm)
-             SV (hol.mk-suc V)
-             BaseP (OpenThm BaseThm)
-             StepP (OpenThm StepThm)
-             BaseHyps (hd BaseP)
-             StepHyps (hd StepP)
-             _ (if (not (= (hol.type-of Target) nat))
-                   (error "hol.r-induct-nat: target must have type nat")
-                   ok)
-             _ (if (not (empty? BaseHyps))
-                   (error "hol.r-induct-nat: base theorem must have no hypotheses")
-                   ok)
-             _ (if (not (= (length StepHyps) 1))
-                   (error "hol.r-induct-nat: step theorem must have exactly one hypothesis P(n)")
-                   ok)
-             PN (hd StepHyps)
-             P0 (hol.subst-term [[V Z]] PN)
-             PS (hol.subst-term [[V SV]] PN)
-          (cases (not (hol.alpha-eq? (hd (tl BaseP)) P0))
-                   (error "hol.r-induct-nat: base conclusion does not match P(0)")
-                 (not (hol.alpha-eq? (hd (tl StepP)) PS))
-                   (error "hol.r-induct-nat: step conclusion does not match P(S n)")
-                 true
-                   (MkThm [] (hol.subst-term [[V Target]] PN))))))
-
-    \\ Classical logic definitions (stored in lexical State[3])
+    \\ Classical logic definitions & foundational axioms (stored in lexical State[3])
     (set hol.*fn-prove-true* ProveTrue)
     (set hol.*fn-def-true* DefTrue)
     (set hol.*fn-def-and* DefAnd)
@@ -639,6 +681,9 @@
     (set hol.*fn-def-forall* DefForall)
     (set hol.*fn-def-false* DefFalse)
     (set hol.*fn-def-not* DefNot)
+    (set hol.*fn-def-or* DefOr)
+    (set hol.*fn-ax-select* AxSelect)
+    (set hol.*fn-ax-infinity* AxInfinity)
     (set hol.*fn-init-logic*
       (freeze (do
                 (if (empty? (LogicGet t-def)) (thaw DefTrue) ok)
@@ -647,6 +692,7 @@
                 (if (empty? (LogicGet forall-def)) (thaw DefForall) ok)
                 (if (empty? (LogicGet false-def)) (thaw DefFalse) ok)
                 (if (empty? (LogicGet not-def)) (thaw DefNot) ok)
+                (if (empty? (LogicGet or-def)) (thaw DefOr) ok)
                 (<-address State 3))))
     ok))
 
@@ -655,9 +701,10 @@
 (define hol.defined-consts -> (thaw (value hol.*fn-defined-consts*)))
 (define hol.defined-types -> (thaw (value hol.*fn-defined-types*)))
 (define hol.axioms -> (thaw (value hol.*fn-axioms*)))
+(define hol.kernel-epoch -> (thaw (value hol.*fn-kernel-epoch*)))
 (define hol.reset-kernel-state -> (thaw (value hol.*fn-reset-kernel-state*)))
 
-\\ --- Public Kernel Accessors, 10 Primitive Rules, Definitions & Induction ---
+\\ --- Public Kernel Accessors, 10 Primitive Rules & Conservative Definitions ---
 
 (define hol.thm-hyps Th -> ((value hol.*fn-thm-hyps*) Th))
 (define hol.thm-concl Th -> ((value hol.*fn-thm-concl*) Th))
@@ -677,8 +724,6 @@
 (define hol.r-new-type-def TyName AbsName RepName InhabThm ->
   ((value hol.*fn-r-new-type-def*) TyName AbsName RepName InhabThm))
 (define hol.r-new-axiom Name Hyps Concl -> ((value hol.*fn-r-new-axiom*) Name Hyps Concl))
-(define hol.r-induct-nat Var BaseThm StepThm Target ->
-  ((value hol.*fn-r-induct-nat*) Var BaseThm StepThm Target))
 
 \\ --- Derived Equality Rules ---
 
@@ -715,7 +760,16 @@
 (define hol.def-forall -> (thaw (value hol.*fn-def-forall*)))
 (define hol.def-false -> (thaw (value hol.*fn-def-false*)))
 (define hol.def-not -> (thaw (value hol.*fn-def-not*)))
+(define hol.def-or -> (thaw (value hol.*fn-def-or*)))
 (define hol.init-logic -> (thaw (value hol.*fn-init-logic*)))
+
+(define hol.select-axiom
+  -> (let _ (hol.init-logic)
+       (thaw (value hol.*fn-ax-select*))))
+
+(define hol.infinity-axiom
+  -> (let _ (hol.init-logic)
+       (thaw (value hol.*fn-ax-infinity*))))
 
 (define hol.logic-truth
   -> (let _ (hol.init-logic)
@@ -740,6 +794,10 @@
 (define hol.logic-not-def
   -> (let _ (hol.init-logic)
        (hol.logic-cache-get not-def)))
+
+(define hol.logic-or-def
+  -> (let _ (hol.init-logic)
+       (hol.logic-cache-get or-def)))
 
 (define hol.hol-eqt-intro
   Th -> (hol.r-deduct-antisym Th (hol.logic-truth)))
@@ -957,27 +1015,759 @@
          Imp (hol.r-disch Inner Bot)
       (hol.not-intro Imp)))
 
-\\ --- Peano Arithmetic Axioms (explicitly tracked in hol.axioms) & Derived Lemmas ---
+\\ --- Disjunction, Diaconescu Classical Logic & Hilbert Choice Rules ---
+
+(define hol.or-def-inst
+  P Q ->
+    (let OrDef (hol.logic-or-def)
+         PV [var p bool]
+         QV [var q bool]
+         S1 (hol.hol-ap-thm OrDef PV)
+         B1 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S1)))))
+         S2 (hol.r-trans S1 B1)
+         S3 (hol.hol-ap-thm S2 QV)
+         B2 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S3)))))
+         Spec (hol.r-trans S3 B2)
+      (hol.r-inst [[PV P] [QV Q]] Spec)))
+
+\\ OR-INTRO1: H |- P, Q : bool ==> H |- disj P Q
+(define hol.or-introl
+  ThP Q ->
+    (let P (hol.thm-concl ThP)
+         Avoid (hol.fvars-list (append (hol.thm-hyps ThP) [P Q]))
+         RN (hol.fresh-name or-r Avoid)
+         RV [var RN bool]
+         PR (hol.mk-imp P RV)
+         QR (hol.mk-imp Q RV)
+         Imp1 (hol.r-disch PR (hol.r-mp (hol.r-assume PR) ThP))
+         Imp2 (hol.r-disch QR (hol.r-mp (hol.r-assume PR) ThP))
+         D1 (hol.r-disch PR (hol.r-disch QR (hol.r-mp (hol.r-assume PR) ThP)))
+         AllR (hol.forall-intro RV D1)
+      (hol.r-eq-mp (hol.hol-sym (hol.or-def-inst P Q)) AllR)))
+
+\\ OR-INTRO2: P : bool, H |- Q ==> H |- disj P Q
+(define hol.or-intror
+  P ThQ ->
+    (let Q (hol.thm-concl ThQ)
+         Avoid (hol.fvars-list (append (hol.thm-hyps ThQ) [P Q]))
+         RN (hol.fresh-name or-r Avoid)
+         RV [var RN bool]
+         PR (hol.mk-imp P RV)
+         QR (hol.mk-imp Q RV)
+         D1 (hol.r-disch PR (hol.r-disch QR (hol.r-mp (hol.r-assume QR) ThQ)))
+         AllR (hol.forall-intro RV D1)
+      (hol.r-eq-mp (hol.hol-sym (hol.or-def-inst P Q)) AllR)))
+
+\\ OR-ELIM: H1 |- disj P Q, H2 |- P ==> C, H3 |- Q ==> C ==> H1 u H2 u H3 |- C
+(define hol.or-elim
+  ThOr ImpP ImpQ ->
+    (let PQ (hol.dest-or (hol.thm-concl ThOr))
+         P (hd PQ)
+         Q (hd (tl PQ))
+         C (hd (tl (hol.dest-imp (hol.thm-concl ImpP))))
+         AllR (hol.r-eq-mp (hol.or-def-inst P Q) ThOr)
+         SpecC (hol.forall-elim C AllR)
+      (hol.r-mp (hol.r-mp SpecC ImpP) ImpQ)))
+
+\\ SELECT-AX-INST: P : A -> bool, X : A ==> |- P X ==> P (@ P)
+(define hol.select-ax-inst
+  P X ->
+    (let PTy (hol.type-of P)
+         ATy (hd (tl PTy))
+         _ (if (= (hol.type-of X) ATy)
+               ok
+               (error "hol.select-ax-inst: term type mismatch"))
+         InstTy (hol.r-inst-type [[[tyvar tvar-a] ATy]] (hol.select-axiom))
+         S1 (hol.forall-elim P InstTy)
+      (hol.forall-elim X S1)))
+
+\\ Diaconescu's theorem (using SELECT_AX + prop extensionality + xi; NO ETA_AX):
+\\ |- disj P (~ P)
+(define hol.prove-lem
+  P ->
+    (let _ (if (= (hol.type-of P) bool)
+               ok
+               (error "hol.prove-lem: formula must have type bool"))
+         T (hol.true-tm)
+         F (hol.false-tm)
+         XN (hol.fresh-name d-x (hol.fvars P))
+         XV [var XN bool]
+         U [abs XN bool (hol.mk-or (hol.mk-eq XV T) P)]
+         V [abs XN bool (hol.mk-or (hol.mk-eq XV F) P)]
+         SelU [app (hol.select-tm bool) U]
+         SelV [app (hol.select-tm bool) V]
+         \\ |- u T and |- v F
+         UT (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app U T]))
+                         (hol.or-introl (hol.r-refl T) P))
+         VF (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app V F]))
+                         (hol.or-introl (hol.r-refl F) P))
+         \\ |- u (@ u) = (SelU = T \/ P)  and  |- v (@ v) = (SelV = F \/ P)
+         DisjU (hol.r-eq-mp (hol.hol-beta-conv [app U SelU])
+                            (hol.r-mp (hol.select-ax-inst U T) UT))
+         DisjV (hol.r-eq-mp (hol.hol-beta-conv [app V SelV])
+                            (hol.r-mp (hol.select-ax-inst V F) VF))
+         Goal (hol.mk-or P (hol.mk-not P))
+         \\ Under hypotheses P, prove U = V
+         AssP (hol.r-assume P)
+         UX (hol.or-intror (hol.mk-eq XV T) AssP)
+         VX (hol.or-intror (hol.mk-eq XV F) AssP)
+         UXeqVX (hol.r-trans (hol.hol-eqt-intro UX) (hol.hol-sym (hol.hol-eqt-intro VX)))
+         UeqV (hol.r-abs XV UXeqVX)
+         SelEq (hol.hol-ap-term (hol.select-tm bool) UeqV)
+         \\ Under SelU = T and SelV = F, prove ~P
+         EqUT (hol.r-assume (hol.mk-eq SelU T))
+         EqVF (hol.r-assume (hol.mk-eq SelV F))
+         TeqF (hol.r-trans (hol.hol-sym EqUT) (hol.r-trans SelEq EqVF))
+         Bot (hol.r-eq-mp TeqF (hol.logic-truth))
+         NotP (hol.not-intro (hol.r-disch P Bot))
+         BranchFF (hol.or-intror P NotP)
+         \\ Case split on DisjV
+         ImpP (hol.r-disch P (hol.or-introl (hol.r-assume P) (hol.mk-not P)))
+         ImpVF (hol.r-disch (hol.mk-eq SelV F) BranchFF)
+         BranchT (hol.or-elim DisjV ImpVF ImpP)
+         \\ Case split on DisjU
+         ImpUT (hol.r-disch (hol.mk-eq SelU T) BranchT)
+      (hol.or-elim DisjU ImpUT ImpP)))
+
+\\ DNE: H |- ~ (~ P) ==> H |- P
+(define hol.dne
+  ThNotNot ->
+    (let P (hol.dest-not (hol.dest-not (hol.thm-concl ThNotNot)))
+         Imp1 (hol.r-disch P (hol.r-assume P))
+         NotP (hol.mk-not P)
+         Imp2 (hol.r-disch NotP (hol.efq (hol.not-elim ThNotNot (hol.r-assume NotP)) P))
+      (hol.or-elim (hol.prove-lem P) Imp1 Imp2)))
+
+\\ CCONTR: H, ~ P |- hol-false ==> H - {~ P} |- P
+(define hol.ccontr
+  P ThBot ->
+    (hol.dne (hol.not-intro (hol.r-disch (hol.mk-not P) ThBot))))
+
+\\ EXISTS-SELECT-PRED: H |- ~ (! (\x. ~ Body)) ==> H |- (\x. Body) (@ (\x. Body))
+(define hol.exists-select-pred
+  ThEx ->
+    (let Inner (hol.dest-not (hol.thm-concl ThEx))
+         TyP (hol.dest-forall Inner)
+         ATy (hd TyP)
+         NegP (hd (tl TyP))
+         _ (if (and (cons? NegP) (= (hd NegP) abs))
+               ok
+               (error "hol.exists-select: expected existential formula ?x. P x"))
+         VName (hd (tl NegP))
+         VTy (hd (tl (tl NegP)))
+         _ (if (= VTy ATy)
+               ok
+               (error "hol.exists-select: quantifier type mismatch"))
+         Body (hol.dest-not (hd (tl (tl (tl NegP)))))
+         Pred [abs VName ATy Body]
+         SelTm [app (hol.select-tm ATy) Pred]
+         SelApp [app Pred SelTm]
+         NotSel (hol.mk-not SelApp)
+         V [var VName ATy]
+         AssBody (hol.r-assume Body)
+         BetaV (hol.hol-beta-conv [app Pred V])
+         PredV (hol.r-eq-mp (hol.hol-sym BetaV) AssBody)
+         PredSel (hol.r-mp (hol.select-ax-inst Pred V) PredV)
+         Bot1 (hol.not-elim (hol.r-assume NotSel) PredSel)
+         NotBody (hol.not-intro (hol.r-disch Body Bot1))
+         AllNotBody (hol.forall-intro V NotBody)
+         Bot2 (hol.not-elim ThEx AllNotBody)
+      (hol.ccontr SelApp Bot2)))
+
+\\ Derived r-new-spec: given closed [] |- ?x:T. Body, defines Name := @ (\x. Body)
+\\ via hol.r-new-def (inheriting ALL soundness/circularity/closure/tyvar guards)
+\\ and returns |- Body[x := Name].
+(define hol.r-new-spec
+  Name ExThm ->
+    (let _ (if (not (empty? (hol.thm-hyps ExThm)))
+               (error "hol.r-new-spec: theorem must have no hypotheses")
+               ok)
+         Inner (hol.dest-not (hol.thm-concl ExThm))
+         TyP (hol.dest-forall Inner)
+         ATy (hd TyP)
+         NegP (hd (tl TyP))
+         _ (if (and (cons? NegP) (= (hd NegP) abs))
+               ok
+               (error "hol.r-new-spec: expected existential formula ?x. P x"))
+         VName (hd (tl NegP))
+         VTy (hd (tl (tl NegP)))
+         _ (if (= VTy ATy)
+               ok
+               (error "hol.r-new-spec: quantifier type mismatch"))
+         Body (hol.dest-not (hd (tl (tl (tl NegP)))))
+         Pred [abs VName ATy Body]
+         SelTm [app (hol.select-tm ATy) Pred]
+         DefThm (hol.r-new-def Name SelTm)
+         ConstTm [const Name ATy]
+         SelThm (hol.exists-select-pred ExThm)
+         SubEq (hol.hol-ap-term Pred (hol.hol-sym DefThm))
+         AppConst (hol.r-eq-mp SubEq SelThm)
+      (hol.r-eq-mp (hol.hol-beta-conv [app Pred ConstTm]) AppConst)))
+
+\\ EXISTS-ELIM: H1 |- ?x. Body, V, H2 |- Target (where Body[x:=V] is discharged from H2)
+(define hol.exists-elim-step
+  ThEx VName BodyTh ->
+    (let Inner (hol.dest-not (hol.thm-concl ThEx))
+         TyP (hol.dest-forall Inner)
+         ATy (hd TyP)
+         NegP (hd (tl TyP))
+         XName (hd (tl NegP))
+         Body (hol.dest-not (hd (tl (tl (tl NegP)))))
+         Pred [abs XName ATy Body]
+         SelTm [app (hol.select-tm ATy) Pred]
+         V [var VName ATy]
+         BodyV (hol.subst-term [[[var XName ATy] V]] Body)
+         ImpV (hol.r-disch BodyV BodyTh)
+         ImpSel (hol.r-inst [[V SelTm]] ImpV)
+         SelBody (hol.r-eq-mp (hol.hol-beta-conv [app Pred SelTm])
+                              (hol.exists-select-pred ThEx))
+      (hol.r-mp ImpSel SelBody)))
+
+\\ --- Conservative ind -> nat Construction & Derived Peano Arithmetic ---
+\\ Zero Peano axioms! Only the two standard HOL Light axioms are recorded:
+\\   infinity : |- ?f:ind->ind. ONE_ONE f /\ ~ONTO f
+\\   select   : |- !P:A->bool. !x:A. P x ==> P (@ P)
+\\ nat is carved out conservatively from ind via hol.r-new-type-def.
+\\ 0, suc, +, * are defined conservatively via hol.r-new-def.
+\\ peano-suc-neq-zero, peano-suc-inj, r-induct-nat, ax-add-zero, ax-add-suc,
+\\ ax-mul-zero, ax-mul-suc are ALL pure derived theorems/rules.
+
+(define hol.build-nat
+  ->
+    (let _ (hol.init-logic)
+         \\ 1. Derive ind-suc from infinity axiom
+         InfThm (hol.infinity-axiom)
+         IndSucThm (hol.r-new-spec ind-suc InfThm)
+         IndSuc [const ind-suc [fun ind ind]]
+         IndSucInj (hol.conj-eliml IndSucThm)
+         IndSucNotOnto (hol.conj-elimr IndSucThm)
+         \\ 2. Prove |- ?y:ind. ~ (?x:ind. ind-suc x = y) and derive ind-0
+         Y [var y ind]
+         X [var x ind]
+         ExInd0 (hol.mk-exists y ind (hol.mk-not (hol.mk-exists x ind (hol.mk-eq [app IndSuc X] Y))))
+         NotExInd0 (hol.mk-not ExInd0)
+         InnerInd0 (hol.dest-not ExInd0)
+         AllNN (hol.dne (hol.r-assume NotExInd0))
+         AllSurj (hol.forall-intro Y (hol.dne (hol.forall-elim Y AllNN)))
+         Ind0ExThm (hol.ccontr ExInd0 (hol.not-elim IndSucNotOnto AllSurj))
+         IndZeroThm (hol.r-new-spec ind-0 Ind0ExThm)
+         Ind0 [const ind-0 ind]
+         \\ 3. Define num-rep : ind -> bool as smallest inductive subset of ind
+         K [var k ind]
+         PInd [var p [fun ind bool]]
+         NumRepBody (hol.mk-forall p [fun ind bool]
+                      (hol.mk-imp (hol.mk-and [app PInd Ind0]
+                                               (hol.mk-forall x ind
+                                                 (hol.mk-imp [app PInd X]
+                                                             [app PInd [app IndSuc X]])))
+                                  [app PInd K]))
+         NumRepDef (hol.r-new-def num-rep [abs k ind NumRepBody])
+         NumRep [const num-rep [fun ind bool]]
+         NumRepUnfold (/. Tm
+                        (let S1 (hol.hol-ap-thm NumRepDef Tm)
+                          (hol.r-trans S1 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S1))))))))
+         \\ 4. Prove |- num-rep ind-0
+         IndHyp (hol.mk-and [app PInd Ind0]
+                             (hol.mk-forall x ind
+                               (hol.mk-imp [app PInd X] [app PInd [app IndSuc X]])))
+         NR0 (hol.r-eq-mp (hol.hol-sym (NumRepUnfold Ind0))
+                          (hol.forall-intro PInd (hol.r-disch IndHyp (hol.conj-eliml (hol.r-assume IndHyp)))))
+         \\ 5. Prove |- !k:ind. num-rep k ==> num-rep (ind-suc k)
+         AssNRK (hol.r-assume [app NumRep K])
+         AssIH (hol.r-assume IndHyp)
+         PK (hol.r-mp (hol.forall-elim PInd (hol.r-eq-mp (NumRepUnfold K) AssNRK)) AssIH)
+         PSucK (hol.r-mp (hol.forall-elim K (hol.conj-elimr AssIH)) PK)
+         NRSucK (hol.forall-intro K
+                  (hol.r-disch [app NumRep K]
+                    (hol.r-eq-mp (hol.hol-sym (NumRepUnfold [app IndSuc K]))
+                                 (hol.forall-intro PInd (hol.r-disch IndHyp PSucK)))))
+         \\ 6. Carve out :nat conservatively via hol.r-new-type-def
+         NatBijection (hol.r-new-type-def nat mk-num dest-num NR0)
+         AbsRep (hd NatBijection)
+         RepAbs (hd (tl NatBijection))
+         MkNum [const mk-num [fun ind nat]]
+         DestNum [const dest-num [fun nat ind]]
+         \\ 7. Define 0 and suc conservatively via hol.r-new-def
+         ZeroDef (hol.r-new-def 0 [app MkNum Ind0])
+         Z (hol.zero-tm)
+         N [var n nat]
+         M [var m nat]
+         SucDef (hol.r-new-def suc [abs n nat [app MkNum [app IndSuc [app DestNum N]]]])
+         SucC (hol.suc-tm)
+         \\ 8. Bijection lemmas: DestZero, NumRepDest, DestSuc
+         DestZero (hol.r-trans (hol.hol-ap-term DestNum ZeroDef)
+                               (hol.r-eq-mp (hol.r-inst [[[var r ind] Ind0]] RepAbs) NR0))
+         NumRepDest (hol.forall-intro N
+                      (hol.r-eq-mp (hol.hol-sym (hol.r-inst [[[var r ind] [app DestNum N]]] RepAbs))
+                                   (hol.hol-ap-term DestNum (hol.r-inst [[[var a nat] N]] AbsRep))))
+         SucApp (/. Tm
+                  (let S1 (hol.hol-ap-thm SucDef Tm)
+                    (hol.r-trans S1 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S1))))))))
+         DestSuc (hol.forall-intro N
+                   (hol.r-trans (hol.hol-ap-term DestNum (SucApp N))
+                                (hol.r-eq-mp (hol.r-inst [[[var r ind] [app IndSuc [app DestNum N]]]] RepAbs)
+                                             (hol.r-mp (hol.forall-elim [app DestNum N] NRSucK)
+                                                       (hol.forall-elim N NumRepDest)))))
+         \\ 9. Derive peano-suc-neq-zero: |- !n. ~(suc n = 0)
+         AssSNZ (hol.r-assume (hol.mk-eq (hol.mk-suc N) Z))
+         IndEqZ (hol.r-trans (hol.hol-sym (hol.forall-elim N DestSuc))
+                             (hol.r-trans (hol.hol-ap-term DestNum AssSNZ) DestZero))
+         ExIndZ (hol.exists-intro (hol.mk-exists x ind (hol.mk-eq [app IndSuc X] Ind0))
+                                  [app DestNum N]
+                                  IndEqZ)
+         SucNeqZeroThm (hol.forall-intro N
+                         (hol.not-intro (hol.r-disch (hol.mk-eq (hol.mk-suc N) Z)
+                                                     (hol.not-elim IndZeroThm ExIndZ))))
+         \\ 10. Derive peano-suc-inj: |- !m n. suc m = suc n ==> m = n
+         AssSMSN (hol.r-assume (hol.mk-eq (hol.mk-suc M) (hol.mk-suc N)))
+         IndEqMN (hol.r-trans (hol.hol-sym (hol.forall-elim M DestSuc))
+                              (hol.r-trans (hol.hol-ap-term DestNum AssSMSN)
+                                           (hol.forall-elim N DestSuc)))
+         DestEqMN (hol.r-mp (hol.forall-elim [app DestNum N] (hol.forall-elim [app DestNum M] IndSucInj))
+                            IndEqMN)
+         MeqN (hol.r-trans (hol.hol-sym (hol.r-inst [[[var a nat] M]] AbsRep))
+                           (hol.r-trans (hol.hol-ap-term MkNum DestEqMN)
+                                        (hol.r-inst [[[var a nat] N]] AbsRep)))
+         SucInjThm (hol.forall-intro M
+                     (hol.forall-intro N
+                       (hol.r-disch (hol.mk-eq (hol.mk-suc M) (hol.mk-suc N)) MeqN)))
+         \\ 11. Derive nat-induct: |- !P:nat->bool. (P 0 /\ !n. P n ==> P (suc n)) ==> !n. P n
+         PNat [var pn [fun nat bool]]
+         NatIH (hol.mk-and [app PNat Z]
+                            (hol.mk-forall n nat
+                              (hol.mk-imp [app PNat N] [app PNat (hol.mk-suc N)])))
+         AssNatIH (hol.r-assume NatIH)
+         P0 (hol.conj-eliml AssNatIH)
+         PStep (hol.conj-elimr AssNatIH)
+         QPred [abs k ind (hol.mk-and [app NumRep K] [app PNat [app MkNum K]])]
+         PMk0 (hol.r-eq-mp (hol.hol-ap-term PNat ZeroDef) P0)
+         Q0 (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app QPred Ind0]))
+                         (hol.conj-intro NR0 PMk0))
+         AssQX (hol.r-assume [app QPred X])
+         ConjX (hol.r-eq-mp (hol.hol-beta-conv [app QPred X]) AssQX)
+         NRX (hol.conj-eliml ConjX)
+         PMkX (hol.conj-elimr ConjX)
+         NRSucX (hol.r-mp (hol.forall-elim X NRSucK) NRX)
+         DestMkX (hol.r-eq-mp (hol.r-inst [[[var r ind] X]] RepAbs) NRX)
+         SucMkX (hol.r-trans (SucApp [app MkNum X])
+                             (hol.hol-ap-term MkNum (hol.hol-ap-term IndSuc DestMkX)))
+         PMkSucX (hol.r-eq-mp (hol.hol-ap-term PNat SucMkX)
+                              (hol.r-mp (hol.forall-elim [app MkNum X] PStep) PMkX))
+         QSucX (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app QPred [app IndSuc X]]))
+                            (hol.conj-intro NRSucX PMkSucX))
+         QStep (hol.forall-intro X (hol.r-disch [app QPred X] QSucX))
+         QIndHyp (hol.conj-intro Q0 QStep)
+         \\ Apply NumRep to QPred: for any k with num-rep k, QPred k holds
+         DestN [app DestNum N]
+         NRDestN (hol.forall-elim N NumRepDest)
+         ImpDestN (hol.r-mp (hol.forall-elim QPred (hol.r-eq-mp (NumRepUnfold DestN) NRDestN))
+                            QIndHyp)
+         PMkDestN (hol.conj-elimr (hol.r-eq-mp (hol.hol-beta-conv [app QPred DestN]) ImpDestN))
+         PN (hol.r-eq-mp (hol.hol-ap-term PNat (hol.r-inst [[[var a nat] N]] AbsRep)) PMkDestN)
+         NatInductThm (hol.forall-intro PNat
+                        (hol.r-disch NatIH
+                          (hol.forall-intro N PN)))
+         \\ Tiny local induction runner (using NatInductThm directly)
+         RunInd (/. VName BaseThm StepThm Target
+                  (let V (hol.mk-var VName nat)
+                       BaseP (hol.thm-concl BaseThm)
+                       PN0 (hd (hol.thm-hyps StepThm))
+                       Pred [abs VName nat PN0]
+                       B0 (hol.hol-beta-conv [app Pred Z])
+                       Pred0 (hol.r-eq-mp (hol.hol-sym B0) BaseThm)
+                       StepImp0 (hol.r-disch PN0 StepThm)
+                       AssPV (hol.r-assume [app Pred V])
+                       Step1 (hol.r-mp StepImp0 (hol.r-eq-mp (hol.hol-beta-conv [app Pred V]) AssPV))
+                       PredSV (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app Pred (hol.mk-suc V)])) Step1)
+                       PredStep (hol.forall-intro V (hol.r-disch [app Pred V] PredSV))
+                       AllP (hol.r-mp (hol.forall-elim Pred NatInductThm)
+                                      (hol.conj-intro Pred0 PredStep))
+                       Res (hol.forall-elim Target AllP)
+                    (hol.r-eq-mp (hol.hol-beta-conv (hol.thm-concl Res)) Res)))
+         \\ 12. Define + conservatively via inductive graph add-rel and @
+         A [var a nat]
+         B [var b nat]
+         C [var c nat]
+         R [var r nat]
+         Rp [var rp nat]
+         Rel [var rel [fun nat [fun nat bool]]]
+         AddRelBody (hol.mk-forall rel [fun nat [fun nat bool]]
+                      (hol.mk-imp
+                        (hol.mk-and [app [app Rel Z] N]
+                                    (hol.mk-forall a nat
+                                      (hol.mk-forall c nat
+                                        (hol.mk-imp [app [app Rel A] C]
+                                                    [app [app Rel (hol.mk-suc A)] (hol.mk-suc C)]))))
+                        [app [app Rel M] R]))
+         AddRelDef (hol.r-new-def add-rel [abs n nat [abs m nat [abs r nat AddRelBody]]])
+         AddRel [const add-rel [fun nat [fun nat [fun nat bool]]]]
+         MkAddRel (/. Nt Mt Rt [app [app [app AddRel Nt] Mt] Rt])
+         AddRelUnfold (/. Nt Mt Rt
+                        (let S1 (hol.hol-ap-thm AddRelDef Nt)
+                             S2 (hol.r-trans S1 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S1))))))
+                             S3 (hol.hol-ap-thm S2 Mt)
+                             S4 (hol.r-trans S3 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S3))))))
+                             S5 (hol.hol-ap-thm S4 Rt)
+                          (hol.r-trans S5 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S5))))))))
+         AddBaseH (hol.mk-and [app [app Rel Z] N]
+                              (hol.mk-forall a nat
+                                (hol.mk-forall c nat
+                                  (hol.mk-imp [app [app Rel A] C]
+                                              [app [app Rel (hol.mk-suc A)] (hol.mk-suc C)]))))
+         \\ add-rel n 0 n
+         AddRelZIntro (hol.r-eq-mp (hol.hol-sym (AddRelUnfold N Z N))
+                                   (hol.forall-intro Rel
+                                     (hol.r-disch AddBaseH (hol.conj-eliml (hol.r-assume AddBaseH)))))
+         \\ add-rel n m r ==> add-rel n (suc m) (suc r)
+         AssAR (hol.r-assume (MkAddRel N M R))
+         AssABH (hol.r-assume AddBaseH)
+         RelMR (hol.r-mp (hol.forall-elim Rel (hol.r-eq-mp (AddRelUnfold N M R) AssAR)) AssABH)
+         RelSMSR (hol.r-mp (hol.forall-elim R (hol.forall-elim M (hol.conj-elimr AssABH))) RelMR)
+         AddRelSIntro (hol.r-disch (MkAddRel N M R)
+                        (hol.r-eq-mp (hol.hol-sym (AddRelUnfold N (hol.mk-suc M) (hol.mk-suc R)))
+                                     (hol.forall-intro Rel (hol.r-disch AddBaseH RelSMSR))))
+         \\ Helper: reduce ((\a c. Body) A1 C1)
+         Beta2 (/. Pred A1 C1
+                 (let S1 (hol.hol-beta-conv [app Pred A1])
+                      R1 (hd (tl (hol.dest-eq (hol.thm-concl S1))))
+                      S2 (hol.hol-beta-conv [app R1 C1])
+                      S1A (hol.hol-ap-thm S1 C1)
+                   (hol.r-trans S1A S2)))
+         \\ add-rel n 0 r ==> r = n
+         AddZU [abs a nat [abs c nat (hol.mk-imp (hol.mk-eq A Z) (hol.mk-eq C N))]]
+         AddZU0 (hol.r-eq-mp (hol.hol-sym (Beta2 AddZU Z N))
+                             (hol.r-disch (hol.mk-eq Z Z) (hol.r-refl N)))
+         AddZUS (hol.forall-intro A
+                  (hol.forall-intro C
+                    (hol.r-disch [app [app AddZU A] C]
+                      (hol.r-eq-mp (hol.hol-sym (Beta2 AddZU (hol.mk-suc A) (hol.mk-suc C)))
+                                   (hol.r-disch (hol.mk-eq (hol.mk-suc A) Z)
+                                                (hol.efq (hol.not-elim (hol.forall-elim A SucNeqZeroThm)
+                                                                       (hol.r-assume (hol.mk-eq (hol.mk-suc A) Z)))
+                                                         (hol.mk-eq (hol.mk-suc C) N)))))))
+         AddRelZUniq (let AssAR0 (hol.r-assume (MkAddRel N Z R))
+                          Spec0 (hol.r-mp (hol.forall-elim AddZU (hol.r-eq-mp (AddRelUnfold N Z R) AssAR0))
+                                          (hol.conj-intro AddZU0 AddZUS))
+                       (hol.r-disch (MkAddRel N Z R)
+                                    (hol.r-mp (hol.r-eq-mp (Beta2 AddZU Z R) Spec0) (hol.r-refl Z))))
+         \\ Prove by induction on m: ?r. add-rel n m r /\ (!r'. add-rel n m r' ==> r' = r)
+         AddSpecBody (hol.mk-and (MkAddRel N M R)
+                                 (hol.mk-forall rp nat (hol.mk-imp (MkAddRel N M Rp) (hol.mk-eq Rp R))))
+         AddExBody (/. Mt (hol.mk-exists r nat
+                            (hol.mk-and (MkAddRel N Mt R)
+                                        (hol.mk-forall rp nat (hol.mk-imp (MkAddRel N Mt Rp) (hol.mk-eq Rp R))))))
+         AddExBase (hol.exists-intro (AddExBody Z) N
+                     (hol.conj-intro AddRelZIntro (hol.forall-intro R AddRelZUniq)))
+         \\ Step: from AddSpecBody(n, m, r), prove AddExBody(n, suc m)
+         AssASB (hol.r-assume AddSpecBody)
+         ARM (hol.conj-eliml AssASB)
+         ARUniq (hol.conj-elimr AssASB)
+         ARSM (hol.r-mp AddRelSIntro ARM)
+         AddSU [abs a nat [abs c nat
+                 (hol.mk-and (MkAddRel N A C)
+                             (hol.mk-imp (hol.mk-eq A (hol.mk-suc M)) (hol.mk-eq C (hol.mk-suc R))))]]
+         AddSU0 (hol.r-eq-mp (hol.hol-sym (Beta2 AddSU Z N))
+                             (hol.conj-intro AddRelZIntro
+                                             (hol.r-disch (hol.mk-eq Z (hol.mk-suc M))
+                                                          (hol.efq (hol.not-elim (hol.forall-elim M SucNeqZeroThm)
+                                                                                 (hol.hol-sym (hol.r-assume (hol.mk-eq Z (hol.mk-suc M)))))
+                                                                   (hol.mk-eq N (hol.mk-suc R))))))
+         AssAddSUAC (hol.r-eq-mp (Beta2 AddSU A C) (hol.r-assume [app [app AddSU A] C]))
+         ARAC (hol.conj-eliml AssAddSUAC)
+         ARSAC (hol.r-mp (hol.r-inst [[M A] [R C]] AddRelSIntro) ARAC)
+         AssSAeqSM (hol.r-assume (hol.mk-eq (hol.mk-suc A) (hol.mk-suc M)))
+         AeqM (hol.r-mp (hol.forall-elim M (hol.forall-elim A SucInjThm)) AssSAeqSM)
+         ARMC (hol.r-eq-mp (hol.hol-ap-term-2 [app AddRel N] AeqM (hol.r-refl C)) ARAC)
+         CeqR (hol.r-mp (hol.forall-elim C ARUniq) ARMC)
+         SCeqSR (hol.hol-ap-term SucC CeqR)
+         AddSUS (hol.forall-intro A
+                  (hol.forall-intro C
+                    (hol.r-disch [app [app AddSU A] C]
+                      (hol.r-eq-mp (hol.hol-sym (Beta2 AddSU (hol.mk-suc A) (hol.mk-suc C)))
+                                   (hol.conj-intro ARSAC (hol.r-disch (hol.mk-eq (hol.mk-suc A) (hol.mk-suc M)) SCeqSR))))))
+         AssARSMRp (hol.r-assume (MkAddRel N (hol.mk-suc M) Rp))
+         SpecAS (hol.r-mp (hol.forall-elim AddSU (hol.r-eq-mp (AddRelUnfold N (hol.mk-suc M) Rp) AssARSMRp))
+                          (hol.conj-intro AddSU0 AddSUS))
+         RpEqSR (hol.r-mp (hol.conj-elimr (hol.r-eq-mp (Beta2 AddSU (hol.mk-suc M) Rp) SpecAS))
+                          (hol.r-refl (hol.mk-suc M)))
+         AddExStepBody (hol.exists-intro (AddExBody (hol.mk-suc M)) (hol.mk-suc R)
+                         (hol.conj-intro ARSM (hol.forall-intro Rp (hol.r-disch (MkAddRel N (hol.mk-suc M) Rp) RpEqSR))))
+         AddExStep (hol.exists-elim-step (hol.r-assume (AddExBody M)) r AddExStepBody)
+         AddExUniq (RunInd m AddExBase AddExStep M)
+         \\ Define + := \m n. @ (\r. add-rel n m r)
+         AddDef (hol.r-new-def + [abs m nat [abs n nat [app (hol.select-tm nat) [abs r nat (MkAddRel N M R)]]]])
+         AddApp (/. Mt Nt
+                  (let S1 (hol.hol-ap-thm AddDef Mt)
+                       S2 (hol.r-trans S1 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S1))))))
+                       S3 (hol.hol-ap-thm S2 Nt)
+                    (hol.r-trans S3 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S3))))))))
+         \\ Derive ax-add-zero: |- !n. 0 + n = n
+         AddZSel (hol.r-mp (hol.select-ax-inst [abs r nat (MkAddRel N Z R)] N)
+                           (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app [abs r nat (MkAddRel N Z R)] N]))
+                                        AddRelZIntro))
+         AddZAR (hol.r-eq-mp (hol.hol-beta-conv [app [abs r nat (MkAddRel N Z R)]
+                                                      [app (hol.select-tm nat) [abs r nat (MkAddRel N Z R)]]])
+                             AddZSel)
+         AddZeroThm (hol.forall-intro N
+                      (hol.r-trans (AddApp Z N)
+                                   (hol.r-mp (hol.r-inst [[R [app (hol.select-tm nat) [abs r nat (MkAddRel N Z R)]]]]
+                                                         AddRelZUniq)
+                                             AddZAR)))
+         \\ Derive ax-add-suc: |- !m n. (suc m) + n = suc (m + n)
+         AssASB2 (hol.r-assume AddSpecBody)
+         ARM2 (hol.conj-eliml AssASB2)
+         ARUniq2 (hol.conj-elimr AssASB2)
+         PredM [abs r nat (MkAddRel N M R)]
+         SelM [app (hol.select-tm nat) PredM]
+         SelMAR (hol.r-eq-mp (hol.hol-beta-conv [app PredM SelM])
+                             (hol.r-mp (hol.select-ax-inst PredM R)
+                                       (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app PredM R])) ARM2)))
+         SelM_eq_R (hol.r-mp (hol.forall-elim SelM ARUniq2) SelMAR)
+         MnEqR (hol.r-trans (AddApp M N) SelM_eq_R)
+         \\ For suc m + n: show add-rel n (suc m) (suc R), apply select + uniqueness from AddExStepBody
+         PredSM [abs r nat (MkAddRel N (hol.mk-suc M) R)]
+         SelSM [app (hol.select-tm nat) PredSM]
+         ARSM2 (hol.r-mp AddRelSIntro ARM2)
+         SelSMAR (hol.r-eq-mp (hol.hol-beta-conv [app PredSM SelSM])
+                              (hol.r-mp (hol.select-ax-inst PredSM (hol.mk-suc R))
+                                        (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app PredSM (hol.mk-suc R)])) ARSM2)))
+         SMUniq (hol.forall-intro Rp (hol.r-disch (MkAddRel N (hol.mk-suc M) Rp) RpEqSR))
+         SelSM_eq_SR (hol.r-mp (hol.forall-elim SelSM SMUniq) SelSMAR)
+         AddSucFromR (hol.r-trans (AddApp (hol.mk-suc M) N)
+                                  (hol.r-trans SelSM_eq_SR
+                                               (hol.hol-sym (hol.hol-ap-term SucC MnEqR))))
+         AddSucThm (hol.forall-intro M
+                     (hol.forall-intro N
+                       (hol.exists-elim-step AddExUniq r AddSucFromR)))
+         \\ 13. Define * conservatively via inductive graph mul-rel and @
+         MulRelBody (hol.mk-forall rel [fun nat [fun nat bool]]
+                      (hol.mk-imp
+                        (hol.mk-and [app [app Rel Z] Z]
+                                    (hol.mk-forall a nat
+                                      (hol.mk-forall c nat
+                                        (hol.mk-imp [app [app Rel A] C]
+                                                    [app [app Rel (hol.mk-suc A)] (hol.mk-add N C)]))))
+                        [app [app Rel M] R]))
+         MulRelDef (hol.r-new-def mul-rel [abs n nat [abs m nat [abs r nat MulRelBody]]])
+         MulRel [const mul-rel [fun nat [fun nat [fun nat bool]]]]
+         MkMulRel (/. Nt Mt Rt [app [app [app MulRel Nt] Mt] Rt])
+         MulRelUnfold (/. Nt Mt Rt
+                        (let S1 (hol.hol-ap-thm MulRelDef Nt)
+                             S2 (hol.r-trans S1 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S1))))))
+                             S3 (hol.hol-ap-thm S2 Mt)
+                             S4 (hol.r-trans S3 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S3))))))
+                             S5 (hol.hol-ap-thm S4 Rt)
+                          (hol.r-trans S5 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S5))))))))
+         MulBaseH (hol.mk-and [app [app Rel Z] Z]
+                              (hol.mk-forall a nat
+                                (hol.mk-forall c nat
+                                  (hol.mk-imp [app [app Rel A] C]
+                                              [app [app Rel (hol.mk-suc A)] (hol.mk-add N C)]))))
+         MulRelZIntro (hol.r-eq-mp (hol.hol-sym (MulRelUnfold N Z Z))
+                                   (hol.forall-intro Rel
+                                     (hol.r-disch MulBaseH (hol.conj-eliml (hol.r-assume MulBaseH)))))
+         AssMR (hol.r-assume (MkMulRel N M R))
+         AssMBH (hol.r-assume MulBaseH)
+         MRelMR (hol.r-mp (hol.forall-elim Rel (hol.r-eq-mp (MulRelUnfold N M R) AssMR)) AssMBH)
+         MRelSMNR (hol.r-mp (hol.forall-elim R (hol.forall-elim M (hol.conj-elimr AssMBH))) MRelMR)
+         MulRelSIntro (hol.r-disch (MkMulRel N M R)
+                        (hol.r-eq-mp (hol.hol-sym (MulRelUnfold N (hol.mk-suc M) (hol.mk-add N R)))
+                                     (hol.forall-intro Rel (hol.r-disch MulBaseH MRelSMNR))))
+         MulZU [abs a nat [abs c nat (hol.mk-imp (hol.mk-eq A Z) (hol.mk-eq C Z))]]
+         MulZU0 (hol.r-eq-mp (hol.hol-sym (Beta2 MulZU Z Z))
+                             (hol.r-disch (hol.mk-eq Z Z) (hol.r-refl Z)))
+         MulZUS (hol.forall-intro A
+                  (hol.forall-intro C
+                    (hol.r-disch [app [app MulZU A] C]
+                      (hol.r-eq-mp (hol.hol-sym (Beta2 MulZU (hol.mk-suc A) (hol.mk-add N C)))
+                                   (hol.r-disch (hol.mk-eq (hol.mk-suc A) Z)
+                                                (hol.efq (hol.not-elim (hol.forall-elim A SucNeqZeroThm)
+                                                                       (hol.r-assume (hol.mk-eq (hol.mk-suc A) Z)))
+                                                         (hol.mk-eq (hol.mk-add N C) Z)))))))
+         MulRelZUniq (let AssMR0 (hol.r-assume (MkMulRel N Z R))
+                          Spec0 (hol.r-mp (hol.forall-elim MulZU (hol.r-eq-mp (MulRelUnfold N Z R) AssMR0))
+                                          (hol.conj-intro MulZU0 MulZUS))
+                       (hol.r-disch (MkMulRel N Z R)
+                                    (hol.r-mp (hol.r-eq-mp (Beta2 MulZU Z R) Spec0) (hol.r-refl Z))))
+         MulSpecBody (hol.mk-and (MkMulRel N M R)
+                                 (hol.mk-forall rp nat (hol.mk-imp (MkMulRel N M Rp) (hol.mk-eq Rp R))))
+         MulExBody (/. Mt (hol.mk-exists r nat
+                            (hol.mk-and (MkMulRel N Mt R)
+                                        (hol.mk-forall rp nat (hol.mk-imp (MkMulRel N Mt Rp) (hol.mk-eq Rp R))))))
+         MulExBase (hol.exists-intro (MulExBody Z) Z
+                     (hol.conj-intro MulRelZIntro (hol.forall-intro R MulRelZUniq)))
+         AssMSB (hol.r-assume MulSpecBody)
+         MRM (hol.conj-eliml AssMSB)
+         MRUniq (hol.conj-elimr AssMSB)
+         MRSM (hol.r-mp MulRelSIntro MRM)
+         MulSU [abs a nat [abs c nat
+                 (hol.mk-and (MkMulRel N A C)
+                             (hol.mk-imp (hol.mk-eq A (hol.mk-suc M)) (hol.mk-eq C (hol.mk-add N R))))]]
+         MulSU0 (hol.r-eq-mp (hol.hol-sym (Beta2 MulSU Z Z))
+                             (hol.conj-intro MulRelZIntro
+                                             (hol.r-disch (hol.mk-eq Z (hol.mk-suc M))
+                                                          (hol.efq (hol.not-elim (hol.forall-elim M SucNeqZeroThm)
+                                                                                 (hol.hol-sym (hol.r-assume (hol.mk-eq Z (hol.mk-suc M)))))
+                                                                   (hol.mk-eq Z (hol.mk-add N R))))))
+         AssMulSUAC (hol.r-eq-mp (Beta2 MulSU A C) (hol.r-assume [app [app MulSU A] C]))
+         MRAC (hol.conj-eliml AssMulSUAC)
+         MRSAC (hol.r-mp (hol.r-inst [[M A] [R C]] MulRelSIntro) MRAC)
+         AssMSAeqSM (hol.r-assume (hol.mk-eq (hol.mk-suc A) (hol.mk-suc M)))
+         MAeqM (hol.r-mp (hol.forall-elim M (hol.forall-elim A SucInjThm)) AssMSAeqSM)
+         MRMC (hol.r-eq-mp (hol.hol-ap-term-2 [app MulRel N] MAeqM (hol.r-refl C)) MRAC)
+         MCeqR (hol.r-mp (hol.forall-elim C MRUniq) MRMC)
+         NCeqNR (hol.hol-ap-term-2 (hol.add-tm) (hol.r-refl N) MCeqR)
+         MulSUS (hol.forall-intro A
+                  (hol.forall-intro C
+                    (hol.r-disch [app [app MulSU A] C]
+                      (hol.r-eq-mp (hol.hol-sym (Beta2 MulSU (hol.mk-suc A) (hol.mk-add N C)))
+                                   (hol.conj-intro MRSAC (hol.r-disch (hol.mk-eq (hol.mk-suc A) (hol.mk-suc M)) NCeqNR))))))
+         AssMRSMRp (hol.r-assume (MkMulRel N (hol.mk-suc M) Rp))
+         SpecMS (hol.r-mp (hol.forall-elim MulSU (hol.r-eq-mp (MulRelUnfold N (hol.mk-suc M) Rp) AssMRSMRp))
+                          (hol.conj-intro MulSU0 MulSUS))
+         MRpEqNR (hol.r-mp (hol.conj-elimr (hol.r-eq-mp (Beta2 MulSU (hol.mk-suc M) Rp) SpecMS))
+                           (hol.r-refl (hol.mk-suc M)))
+         MulExStepBody (hol.exists-intro (MulExBody (hol.mk-suc M)) (hol.mk-add N R)
+                         (hol.conj-intro MRSM (hol.forall-intro Rp (hol.r-disch (MkMulRel N (hol.mk-suc M) Rp) MRpEqNR))))
+         MulExStep (hol.exists-elim-step (hol.r-assume (MulExBody M)) r MulExStepBody)
+         MulExUniq (RunInd m MulExBase MulExStep M)
+         MulDef (hol.r-new-def * [abs m nat [abs n nat [app (hol.select-tm nat) [abs r nat (MkMulRel N M R)]]]])
+         MulApp (/. Mt Nt
+                  (let S1 (hol.hol-ap-thm MulDef Mt)
+                       S2 (hol.r-trans S1 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S1))))))
+                       S3 (hol.hol-ap-thm S2 Nt)
+                    (hol.r-trans S3 (hol.hol-beta-conv (hd (tl (hol.dest-eq (hol.thm-concl S3))))))))
+         MulZSel (hol.r-mp (hol.select-ax-inst [abs r nat (MkMulRel N Z R)] Z)
+                           (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app [abs r nat (MkMulRel N Z R)] Z]))
+                                        MulRelZIntro))
+         MulZAR (hol.r-eq-mp (hol.hol-beta-conv [app [abs r nat (MkMulRel N Z R)]
+                                                      [app (hol.select-tm nat) [abs r nat (MkMulRel N Z R)]]])
+                             MulZSel)
+         MulZeroThm (hol.forall-intro N
+                      (hol.r-trans (MulApp Z N)
+                                   (hol.r-mp (hol.r-inst [[R [app (hol.select-tm nat) [abs r nat (MkMulRel N Z R)]]]]
+                                                         MulRelZUniq)
+                                             MulZAR)))
+         AssMSB2 (hol.r-assume MulSpecBody)
+         MRM2 (hol.conj-eliml AssMSB2)
+         MRUniq2 (hol.conj-elimr AssMSB2)
+         MPredM [abs r nat (MkMulRel N M R)]
+         MSelM [app (hol.select-tm nat) MPredM]
+         MSelMAR (hol.r-eq-mp (hol.hol-beta-conv [app MPredM MSelM])
+                              (hol.r-mp (hol.select-ax-inst MPredM R)
+                                        (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app MPredM R])) MRM2)))
+         MSelM_eq_R (hol.r-mp (hol.forall-elim MSelM MRUniq2) MSelMAR)
+         MMnEqR (hol.r-trans (MulApp M N) MSelM_eq_R)
+         MPredSM [abs r nat (MkMulRel N (hol.mk-suc M) R)]
+         MSelSM [app (hol.select-tm nat) MPredSM]
+         MRSM2 (hol.r-mp MulRelSIntro MRM2)
+         MSelSMAR (hol.r-eq-mp (hol.hol-beta-conv [app MPredSM MSelSM])
+                               (hol.r-mp (hol.select-ax-inst MPredSM (hol.mk-add N R))
+                                         (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app MPredSM (hol.mk-add N R)])) MRSM2)))
+         MSMUniq (hol.forall-intro Rp (hol.r-disch (MkMulRel N (hol.mk-suc M) Rp) MRpEqNR))
+         MSelSM_eq_NR (hol.r-mp (hol.forall-elim MSelSM MSMUniq) MSelSMAR)
+         MulSucFromR (hol.r-trans (MulApp (hol.mk-suc M) N)
+                                  (hol.r-trans MSelSM_eq_NR
+                                               (hol.hol-sym (hol.hol-ap-term-2 (hol.add-tm) (hol.r-refl N) MMnEqR))))
+         MulSucThm (hol.forall-intro M
+                     (hol.forall-intro N
+                       (hol.exists-elim-step MulExUniq r MulSucFromR)))
+      [[induct NatInductThm]
+       [suc-neq-zero SucNeqZeroThm]
+       [suc-inj SucInjThm]
+       [add-zero AddZeroThm]
+       [add-suc AddSucThm]
+       [mul-zero MulZeroThm]
+       [mul-suc MulSucThm]]))
+
+\\ Epoch-guarded lexical cache for derived nat theorems (zero writable global state)
+(let NatState (absvector 2)
+     _ (address-> NatState 0 -1)
+     _ (address-> NatState 1 [])
+     EnsureNat (freeze
+                 (let CurEpoch (hol.kernel-epoch)
+                   (if (= (<-address NatState 0) CurEpoch)
+                       (<-address NatState 1)
+                       (let Built (hol.build-nat)
+                         (do (address-> NatState 0 CurEpoch)
+                             (address-> NatState 1 Built)
+                             Built)))))
+     NatGet (/. Key
+              (let Cache (thaw EnsureNat)
+                   Hit (hol.assoc-pair Key Cache)
+                (if (empty? Hit)
+                    (error "hol.nat-cache: missing derived theorem ~A" Key)
+                    (hd (tl Hit)))))
+  (do
+    (set hol.*fn-init-nat* EnsureNat)
+    (set hol.*fn-nat-get* NatGet)
+    ok))
+
+(define hol.init-nat -> (do (thaw (value hol.*fn-init-nat*)) ok))
+(define hol.nat-induct-thm -> ((value hol.*fn-nat-get*) induct))
+(define hol.nat-suc-neq-zero-thm -> ((value hol.*fn-nat-get*) suc-neq-zero))
+(define hol.nat-suc-inj-thm -> ((value hol.*fn-nat-get*) suc-inj))
+(define hol.nat-add-zero-thm -> ((value hol.*fn-nat-get*) add-zero))
+(define hol.nat-add-suc-thm -> ((value hol.*fn-nat-get*) add-suc))
+(define hol.nat-mul-zero-thm -> ((value hol.*fn-nat-get*) mul-zero))
+(define hol.nat-mul-suc-thm -> ((value hol.*fn-nat-get*) mul-suc))
+
+\\ --- Derived Peano Induction & Arithmetic Theorems (ZERO Peano axioms!) ---
+
+(define hol.r-induct-nat
+  Var BaseThm StepThm Target ->
+    (let _ (hol.init-nat)
+         V (hol.mk-var Var nat)
+         Z (hol.zero-tm)
+         SV (hol.mk-suc V)
+         BaseHyps (hol.thm-hyps BaseThm)
+         StepHyps (hol.thm-hyps StepThm)
+         _ (if (not (= (hol.type-of Target) nat))
+               (error "hol.r-induct-nat: target must have type nat")
+               ok)
+         _ (if (not (empty? BaseHyps))
+               (error "hol.r-induct-nat: base theorem must have no hypotheses")
+               ok)
+         _ (if (not (= (length StepHyps) 1))
+               (error "hol.r-induct-nat: step theorem must have exactly one hypothesis P(n)")
+               ok)
+         PN (hd StepHyps)
+         P0 (hol.subst-term [[V Z]] PN)
+         PS (hol.subst-term [[V SV]] PN)
+      (cases (not (hol.alpha-eq? (hol.thm-concl BaseThm) P0))
+               (error "hol.r-induct-nat: base conclusion does not match P(0)")
+             (not (hol.alpha-eq? (hol.thm-concl StepThm) PS))
+               (error "hol.r-induct-nat: step conclusion does not match P(S n)")
+             true
+               (let Pred [abs Var nat PN]
+                    Pred0 (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app Pred Z])) BaseThm)
+                    StepImp0 (hol.r-disch PN StepThm)
+                    AssPV (hol.r-assume [app Pred V])
+                    Step1 (hol.r-mp StepImp0 (hol.r-eq-mp (hol.hol-beta-conv [app Pred V]) AssPV))
+                    PredSV (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app Pred SV])) Step1)
+                    PredStep (hol.forall-intro V (hol.r-disch [app Pred V] PredSV))
+                    AllP (hol.r-mp (hol.forall-elim Pred (hol.nat-induct-thm))
+                                   (hol.conj-intro Pred0 PredStep))
+                    Res (hol.forall-elim Target AllP)
+                 (hol.r-eq-mp (hol.hol-beta-conv (hol.thm-concl Res)) Res)))))
 
 (define hol.ax-add-zero
-  N -> (hol.r-new-axiom peano-add-zero []
-         (hol.mk-eq (hol.mk-add (hol.zero-tm) N) N)))
+  N -> (hol.forall-elim N (hol.nat-add-zero-thm)))
 
 (define hol.ax-add-suc
-  M N -> (hol.r-new-axiom peano-add-suc []
-           (hol.mk-eq (hol.mk-add (hol.mk-suc M) N) (hol.mk-suc (hol.mk-add M N)))))
+  M N -> (hol.forall-elim N (hol.forall-elim M (hol.nat-add-suc-thm))))
 
 (define hol.ax-mul-zero
-  N -> (hol.r-new-axiom peano-mul-zero []
-         (hol.mk-eq (hol.mk-mul (hol.zero-tm) N) (hol.zero-tm))))
+  N -> (hol.forall-elim N (hol.nat-mul-zero-thm)))
 
 (define hol.ax-mul-suc
-  M N -> (hol.r-new-axiom peano-mul-suc []
-           (hol.mk-eq (hol.mk-mul (hol.mk-suc M) N) (hol.mk-add N (hol.mk-mul M N)))))
+  M N -> (hol.forall-elim N (hol.forall-elim M (hol.nat-mul-suc-thm))))
 
 (define hol.ax-suc-neq-zero
-  N -> (hol.r-new-axiom peano-suc-neq-zero []
-         (hol.mk-not (hol.mk-eq (hol.mk-suc N) (hol.zero-tm)))))
+  N -> (hol.forall-elim N (hol.nat-suc-neq-zero-thm)))
+
+(define hol.ax-suc-inj
+  M N -> (hol.forall-elim N (hol.forall-elim M (hol.nat-suc-inj-thm))))
 
 (define hol.prove-add-right-zero
   Target ->
