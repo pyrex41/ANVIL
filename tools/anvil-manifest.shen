@@ -705,25 +705,115 @@
          _ (write-to-file FullPath Text)
       [FileName | (anvil.write-variant-files Dir ResDefs Rest)]))
 
+(define anvil.find-bundle-target
+  _ [] -> []
+  F [[F Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace] | _] ->
+    [F Changed SpecKL ResidualKL ResDefs SpecCache EgraphTrace]
+  F [_ | Rest] -> (anvil.find-bundle-target F Rest))
+
+(define anvil.format-datatype-sexp
+  [Name Ctors] ->
+    (if (empty? Ctors)
+        (cn "(datatype " (cn (str Name) ")"))
+        (cn "(datatype " (cn (str Name)
+                             (cn " " (cn (anvil.json-join (map (fn anvil.kl->sexp) Ctors) " ") ")"))))))
+
+(define anvil.format-datatypes-sexp
+  Datatypes ->
+    (let NL (anvil.nl)
+         Entries (map (/. D (cn "    " (anvil.format-datatype-sexp D))) Datatypes)
+      (cn "(datatypes" (cn NL (cn (anvil.json-join Entries NL) ")")))))
+
+(define anvil.format-law-sexp
+  [Name Formula] ->
+    (cn "(law " (cn (str Name) (cn " " (cn (anvil.kl->sexp Formula) ")")))))
+
+(define anvil.format-laws-sexp
+  Laws ->
+    (let NL (anvil.nl)
+         Entries (map (/. L (cn "    " (anvil.format-law-sexp L))) Laws)
+      (cn "(laws" (cn NL (cn (anvil.json-join Entries NL) ")")))))
+
+(define anvil.alpha-norm-with-params
+  F Params Expr ->
+    (let Norm (anvil.kl-alpha-norm [defun F Params Expr])
+      (hd (tl (tl (tl Norm))))))
+
+(define anvil.format-sim-sexp
+  [GenCall ResFn Params] ->
+    (let Norm (anvil.kl-alpha-norm [defun ResFn Params GenCall])
+         NormParams (hd (tl (tl Norm)))
+         NormCall (hd (tl (tl (tl Norm))))
+      (cn "(sim " (cn (anvil.kl->sexp NormCall)
+                      (cn " " (cn (str ResFn)
+                                  (cn " " (cn (anvil.kl->sexp NormParams) ")"))))))))
+
+(define anvil.format-rw-sexp
+  F Params [From To] ->
+    (let NormFrom (anvil.alpha-norm-with-params F Params From)
+         NormTo (anvil.alpha-norm-with-params F Params To)
+      (cn "(rw " (cn (anvil.kl->sexp NormFrom)
+                     (cn " " (cn (anvil.kl->sexp NormTo) ")"))))))
+
+(define anvil.format-egraph-rewrites-sexp
+  F Params Rewrites ->
+    (let Entries (map (/. Rw (anvil.format-rw-sexp F Params Rw)) Rewrites)
+      (cn "(egraph-rewrites " (cn (anvil.json-join Entries " ") ")"))))
+
 (define anvil.format-hop-sexp
   [Pass FromDef ToDef] ->
     (let FromSexp (anvil.kl->sexp (anvil.kl-alpha-norm FromDef))
          ToSexp (anvil.kl->sexp (anvil.kl-alpha-norm ToDef))
       (cn "(hop " (cn (str Pass) (cn " " (cn FromSexp (cn " " (cn ToSexp ")"))))))))
 
-(define anvil.format-target-hops-sexp
-  [F []] -> (cn "(target " (cn (str F) ")"))
-  [F Hops] ->
+(define anvil.format-target-parts
+  F Hops Params SpecCache EgraphTrace ->
     (let NL (anvil.nl)
-         HopStrs (map (/. H (cn "    " (anvil.format-hop-sexp H))) Hops)
-      (cn "(target " (cn (str F) (cn NL (cn (anvil.json-join HopStrs NL) ")"))))))
+         HopLines (map (/. H (cn "    " (anvil.format-hop-sexp H))) Hops)
+         SimLines (map (/. S (cn "    " (anvil.format-sim-sexp S))) SpecCache)
+         EgLines (if (empty? EgraphTrace)
+                     []
+                     [(cn "    " (anvil.format-egraph-rewrites-sexp F Params EgraphTrace))])
+         Body (append HopLines (append SimLines EgLines))
+      (if (empty? Body)
+          (cn "(target " (cn (str F) ")"))
+          (cn "(target " (cn (str F) (cn NL (cn (anvil.json-join Body NL) ")")))))))
+
+(define anvil.format-target-entry
+  F Hops [F _ [defun _ Params _] _ _ SpecCache EgraphTrace] ->
+    (anvil.format-target-parts F Hops Params SpecCache EgraphTrace)
+  F Hops _ ->
+    (anvil.format-target-parts F Hops [] [] []))
+
+(define anvil.format-target-cert-sexp
+  [F Hops] Targets ->
+    (anvil.format-target-entry F Hops (anvil.find-bundle-target F Targets)))
+
+(define anvil.format-target-hops-sexp
+  [F Hops] -> (anvil.format-target-parts F Hops [] [] []))
+
+(define anvil.format-cert-kl-v2
+  TargetHops Targets Datatypes Laws ->
+    (let NL (anvil.nl)
+         DtLines (if (empty? Datatypes)
+                     []
+                     [(cn "  " (anvil.format-datatypes-sexp Datatypes))])
+         LawLines (if (empty? Laws)
+                      []
+                      [(cn "  " (anvil.format-laws-sexp Laws))])
+         TargetLines (map (/. T (cn "  " (anvil.format-target-cert-sexp T Targets))) TargetHops)
+         Sections (append DtLines (append LawLines TargetLines))
+      (if (empty? Sections)
+          (cn "(cert-v2)" NL)
+          (cn "(cert-v2" (cn NL (cn (anvil.json-join Sections NL) (cn ")" NL)))))))
 
 (define anvil.format-cert-kl
-  [] -> (cn "(cert-v1)" (anvil.nl))
   TargetHops ->
-    (let NL (anvil.nl)
-         TargetStrs (map (/. T (cn "  " (anvil.format-target-hops-sexp T))) TargetHops)
-      (cn "(cert-v1" (cn NL (cn (anvil.json-join TargetStrs NL) (cn ")" NL))))))
+    (anvil.format-cert-kl-v2
+      TargetHops
+      (reverse (value anvil.*bundle-targets*))
+      (reverse (value anvil.*datatypes*))
+      (reverse (value anvil.*verified-laws*))))
 
 (define anvil.format-certificate
   Source Entry Closed SpecDigest ResDigest EntryDigest CertKlDigest Targets VariantFiles ->
