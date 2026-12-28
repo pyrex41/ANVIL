@@ -105,3 +105,16 @@ Only use trusted files. All commands execute Shen code.
 ANVIL evolved from `shen-thorn`, whose compiler began in [Shen/JIT PR 28](https://github.com/tizoc/shen-jit/pull/28). Thanks to Bruno Deferrari for Shen/JIT, the [original problem generator](https://gist.github.com/tizoc/9a5bd1536a86c4f0c0d5edec562fc746) and review, and to Mark Tarver for Shen and THORN.
 
 Licensed under the BSD 3-clause license ([LICENSE](LICENSE)). When distributing the CLI or compiled binaries, include the notices from `.deps/jit/LICENSE*.txt` and `.deps/kernel/lib/thorn/License.txt`.
+
+
+## ANVIL × Búri × Shen/0 Stack
+
+The five-pillar verification and synthesis stack tracked in [`docs/vision-plan.md`](docs/vision-plan.md) is implemented and verified across `ANVIL` and `buri`:
+
+- **Pure S-expr proof boundary (`cert-v3`):** `tools/anvil-manifest.shen`, `tools/frontier.py`, `buri/scripts/anvil-check.py`, and `AnvilStepLib.sml` consume `cert.kl` without requiring `certificate.json` (still available behind `--legacy-json`).
+- **Unified HOL4 verifier (`AnvilGenericScript`):** `buri/scripts/anvil-hol` caches `AnvilRewriteLib`, `AnvilInductLib`, `AnvilSimTheory`, and `AnvilSimLib`, reads `cert.kl` directly, supports arity `<= 6`, and routes bundles through `AnvilGeneric` by default (named suites remain available via `make anvil-prove-legacy`).
+- **Unified value bridge (`buriShen0ValBridgeScript`):** Embeds `buriShen0Heap$kl_val` injectively into `buriKLValue$value` with 235 audited Shen/0 theorems and zero axioms; `AnvilMetal` theorems connect `runN spec` directly to `a64_run_words` via `buri_val_rel`.
+- **Zero-runtime ARM64 synthesis (`tools/anvil-shen0.shen` & `AnvilBinaryVerifyScript`):** `anvil forge --emit-shen0` and `tools/forge-verified.sh --shen0-lib` emit standalone `<36 KiB` `.dylib` libraries with zero VM/GC symbols and checked 64-bit arithmetic (`SIGTRAP` / `BRK #0` on overflow). `buri/scripts/extract-arm64-code.py --symbol` extracts the exact emitted `word32` instructions from disk, and `AnvilBinaryVerify` proves them in HOL4 K14 (1-bit tamper rejected).
+- **Domain compilers (`examples/domains/`):** `wire_filter.shen`, `policy_engine.shen`, and `bytecode_vm.shen` compile to zero-runtime ARM64 `.dylib` libraries verified by `tests/domains.py` (11,000+ differential `ctypes` checks).
+- **Evolutionary superoptimizer (`tools/evolve.py`):** Multi-mutator and `--proposer-cmd` candidate search with digest deduplication, persistent `counterexamples.json` replay (0 `prop` trials on repeat mutants), and Pareto frontier selection (`tests/evolve_test.py`).
+- **Self-hosted LCF foundation & SMT replay (`tools/hol-*.shen`):** Conservative `:ind -> :nat` construction using only `[select infinity]`, pure-LCF Farkas + Gomory parity cut + disjunction split replay in `tools/hol-smt.shen` (104/104 checks in `make test-hol`), and `anvil verify --hol-check` wired across all four examples.
