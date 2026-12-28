@@ -86,7 +86,7 @@ anvil prove examples/auto-geo169.shen     # e-graph congruence + case-splitting 
 ### 5. Run the pure-Shen HOL kernel tests
 
 ```sh
-nix develop --command make test-hol       # 78 soundness & regression checks (~15 ms)
+nix develop --command make test-hol       # 104 soundness & regression checks (incl. ind -> nat and Farkas/Gomory/split SMT replay)
 ```
 
 Only use trusted files. All commands execute Shen code.
@@ -99,12 +99,7 @@ Only use trusted files. All commands execute Shen code.
 | How the prover, supercompiler, and bundle pipeline work | [docs/design.md](docs/design.md) |
 | The pure-Shen LCF HOL kernel and its remaining axioms | [docs/hol-kernel.md](docs/hol-kernel.md) |
 | Benchmarks and measurement method (Shen/JIT v0.21) | [docs/measurements.md](docs/measurements.md) |
-
-## Credits and license
-
-ANVIL evolved from `shen-thorn`, whose compiler began in [Shen/JIT PR 28](https://github.com/tizoc/shen-jit/pull/28). Thanks to Bruno Deferrari for Shen/JIT, the [original problem generator](https://gist.github.com/tizoc/9a5bd1536a86c4f0c0d5edec562fc746) and review, and to Mark Tarver for Shen and THORN.
-
-Licensed under the BSD 3-clause license ([LICENSE](LICENSE)). When distributing the CLI or compiled binaries, include the notices from `.deps/jit/LICENSE*.txt` and `.deps/kernel/lib/thorn/License.txt`.
+| Five-pillar ANVIL × Búri × Shen/0 master plan (all waves done) | [docs/vision-plan.md](docs/vision-plan.md) |
 
 
 ## ANVIL × Búri × Shen/0 Stack
@@ -118,3 +113,9 @@ The five-pillar verification and synthesis stack tracked in [`docs/vision-plan.m
 - **Domain compilers (`examples/domains/`):** `wire_filter.shen`, `policy_engine.shen`, and `bytecode_vm.shen` compile to zero-runtime ARM64 `.dylib` libraries verified by `tests/domains.py` (11,000+ differential `ctypes` checks).
 - **Evolutionary superoptimizer (`tools/evolve.py`):** Multi-mutator and `--proposer-cmd` candidate search with digest deduplication, persistent `counterexamples.json` replay (0 `prop` trials on repeat mutants), and Pareto frontier selection (`tests/evolve_test.py`).
 - **Self-hosted LCF foundation & SMT replay (`tools/hol-*.shen`):** Conservative `:ind -> :nat` construction using only `[select infinity]`, pure-LCF Farkas + Gomory parity cut + disjunction split replay in `tools/hol-smt.shen` (104/104 checks in `make test-hol`), and `anvil verify --hol-check` wired across all four examples.
+
+## Credits and license
+
+ANVIL evolved from `shen-thorn`, whose compiler began in [Shen/JIT PR 28](https://github.com/tizoc/shen-jit/pull/28). Thanks to Bruno Deferrari for Shen/JIT, the [original problem generator](https://gist.github.com/tizoc/9a5bd1536a86c4f0c0d5edec562fc746) and review, and to Mark Tarver for Shen and THORN.
+
+Licensed under the BSD 3-clause license ([LICENSE](LICENSE)). When distributing the CLI or compiled binaries, include the notices from `.deps/jit/LICENSE*.txt` and `.deps/kernel/lib/thorn/License.txt`.

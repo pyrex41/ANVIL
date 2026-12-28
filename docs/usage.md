@@ -228,3 +228,30 @@ The [design notes](design.md) explain when the compiler can take
 these shortcuts. We haven’t proved that they preserve THORN’s behaviour
 in every case. If you find a discrepancy, please include the smallest problem
 you can reproduce, the command and the output.
+
+
+## Master Plan CLI Additions (`cert-v3`, Shen/0, `--hol-check`, `evolve.py`)
+
+```sh
+# Emit cert-v3 pure S-expression bundle (no certificate.json unless --legacy-json is passed)
+./build/anvil forge --buri-bundle DIR examples/factor.shen -e app-main -o /dev/null factor-expr factor-comm factor-fold
+./build/anvil forge --buri-bundle DIR --legacy-json examples/factor.shen -e app-main -o /dev/null factor-expr factor-comm factor-fold
+
+# In-process LCF HOL kernel check (axioms=[select infinity])
+./build/anvil verify --hol-check examples/factor.shen
+
+# Lower first-order scalar KLambda (1..6 i64 params, checked arithmetic) directly to .shen0
+./build/anvil forge --emit-shen0 OUT.shen0 --buri-bundle DIR FILE -e ENTRY -o /dev/null [FN ...]
+./build/anvil lower-shen0 IN.kl OUT.shen0 macos [FN ...]
+
+# Zero-VM, zero-GC native ARM64 .dylib/.so + .h + .code.sha256 (gated by AnvilBinaryVerify when BURI_PROVE=1)
+bash tools/forge-verified.sh --shen0-lib examples/factor.shen app-main OUT.dylib BUNDLE_DIR factor-expr factor-comm factor-fold
+
+# Evolutionary superoptimizer with persistent counterexamples.json replay and Pareto selection
+python3 tools/evolve.py residual.kl --bank counterexamples.json [--proposer-cmd CMD] [--out report.json]
+
+# Additional verification suites
+nix develop --command python3 -B tests/forge_shen0.py
+nix develop --command python3 -B tests/domains.py
+nix develop --command python3 -B tests/evolve_test.py
+```

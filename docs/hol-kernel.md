@@ -2,7 +2,7 @@
 
 ANVIL includes a standalone, pure-Shen LCF-style HOL Light kernel prototype alongside its main `ANVIL → Búri (HOL4 K14) → Shen/JIT` pipeline. Búri remains the external trust gate for closed-binary emission; this kernel explores proof-producing e-graph rewriting, linear arithmetic replay, and THORN trace checking directly inside Shen.
 
-Run the test suite (78 checks, ~15 ms):
+Run the test suite (104 checks, ~3.9 s):
 
 ```sh
 nix develop --command make test-hol
@@ -15,7 +15,8 @@ nix develop --command make test-hol
 | [tools/hol-kernel.shen](../tools/hol-kernel.shen) | Closure-sealed 10-rule HOL Light kernel, lexical state, conservative definitions, tracked `hol.r-new-axiom`, derived classical logic, Peano induction schema, `nat` lemmas, and trace replayers. |
 | [tools/hol-egraph.shen](../tools/hol-egraph.shen) | Cycle-safe proof-producing e-graph, congruence closure, BFS explanation extraction (`hol-eg.auto-eq`), ANVIL/THORN trace bridges, and linear `nat` equality replay (`hol-eg.replay-lia-eq`). |
 | [tools/hol-numbers.shen](../tools/hol-numbers.shen) | Conservative `int`, `rat` (non-zero denominator subtype), `real` (Cauchy sequences), and `complex` constructions, plus analysis handles and `hol-num.rh-statement`. |
-| [tests/hol.shen](../tests/hol.shen) | 78 positive and negative soundness checks (including forged `thm`, circularity, Cantor, capture, and axiom-count tests). |
+| [tools/hol-smt.shen](../tools/hol-smt.shen) | Zero-trust LCF replayer for `lib/smt-proof.shen` Farkas refutations, Gomory integer rounding cuts, and disjunction `split` trees over conservative `hol-num` integers (`int`). |
+| [tests/hol.shen](../tests/hol.shen) | 104 positive and negative soundness checks (including forged `thm`, circularity, Cantor, capture, and axiom-count tests). |
 
 ## How it is structured
 
@@ -39,13 +40,12 @@ nix develop --command make test-hol
 
 Every remaining axiom goes through `hol.r-new-axiom` and is recorded in `hol.axioms`. No raw `[thm ...]` constructors remain anywhere in `tools/hol-*.shen`.
 
-The count dropped from **9** to **6** after moving `real` onto conservative definitions (`peano-suc-neq-zero` was added to prove the `rat` non-zero denominator witness):
+All 5 ad-hoc Peano axioms were replaced by HOL Light's foundational `[select infinity]` axioms (Slice V.1). `:nat` is conservatively carved from `:ind` via `hol.r-new-type-def`, Diaconescu's theorem derives excluded middle (`hol.prove-lem`), and `peano-suc-neq-zero`, `peano-suc-inj`, `hol.r-induct-nat`, and the `+`/`*` equations are pure theorems. `tools/hol-smt.shen` adds zero axioms (`smt-adds-no-axioms`).
 
 | Axiom | Defined in | Meaning |
 | --- | --- | --- |
-| `peano-add-zero` | `tools/hol-kernel.shen` | `0 + n = n` |
-| `peano-add-suc` | `tools/hol-kernel.shen` | `S m + n = S (m + n)` |
-| `peano-mul-zero` | `tools/hol-kernel.shen` | `0 * n = 0` |
-| `peano-mul-suc` | `tools/hol-kernel.shen` | `S m * n = n + m * n` |
-| `peano-suc-neq-zero` | `tools/hol-kernel.shen` | `~ (S n = 0)` |
+| `select` | `tools/hol-kernel.shen` | HOL Light Hilbert choice: `!P x. P x ==> P (@ P)` |
+| `infinity` | `tools/hol-kernel.shen` | HOL Light Axiom of Infinity on `:ind` |
 | `zeta-dirichlet` | `tools/hol-numbers.shen` | `1 < re s |- zeta s = c-tsum (zeta-series s)` |
+
+In-process checking is wired into `anvil verify --hol-check` and `anvil forge --hol-check` (Slice V.3), passing across `factor`, `packet`, `tree`, and `futamura` with `axioms=[select infinity]`.
