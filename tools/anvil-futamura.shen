@@ -61,21 +61,21 @@
 \\ A subterm is discarded only if it is pure: an expression that may print,
 \\ assign or fail has to run as often as it did, and in the same order.
 (define anvil.eval-pure
-  [hd [cons A B]] _ -> A where (anvil.pure-expr? B)
-  [tl [cons A B]] _ -> B where (anvil.pure-expr? A)
-  [cons? [cons A B]] _ -> true where (anvil.pure-expr? [cons A B])
+  [hd [cons A B]] _ -> A where (anvil.sure-expr? B)
+  [tl [cons A B]] _ -> B where (anvil.sure-expr? A)
+  [cons? [cons A B]] _ -> true where (anvil.sure-expr? [cons A B])
   [cons? []] _ -> false
   [cons? X] DynVars -> false where (anvil.static-atom? X DynVars)
   [empty? []] _ -> true
-  [empty? [cons A B]] _ -> false where (anvil.pure-expr? [cons A B])
+  [empty? [cons A B]] _ -> false where (anvil.sure-expr? [cons A B])
   [not true] _ -> false
   [not false] _ -> true
-  [= X X] _ -> true where (anvil.pure-expr? X)
-  [= [cons A B] []] _ -> false where (anvil.pure-expr? [cons A B])
-  [= [] [cons A B]] _ -> false where (anvil.pure-expr? [cons A B])
+  [= X X] _ -> true where (anvil.sure-expr? X)
+  [= [cons A B] []] _ -> false where (anvil.sure-expr? [cons A B])
+  [= [] [cons A B]] _ -> false where (anvil.sure-expr? [cons A B])
   [= [cons A B] [cons C D]] DynVars ->
     (let E1 (anvil.eval-pure [= A C] DynVars)
-      (cases (and (= E1 false) (anvil.pure-expr? [cons B D])) false
+      (cases (and (= E1 false) (anvil.sure-expr? [cons B D])) false
              (= E1 true) (anvil.eval-pure [= B D] DynVars)
              true [= [cons A B] [cons C D]]))
   [= A B] DynVars -> (= A B)
@@ -165,6 +165,22 @@
                            (anvil.forget X Env)
                            [[Y | V] | (anvil.forget X Env)]))
 
+\\ Sure expressions have a value and no effect, so they may be dropped.
+\\ Arithmetic is not among them: it fails if it is given something else.
+(define anvil.sure-expr?
+  [protect _] -> true
+  X -> true where (not (cons? X))
+  [cons A B] -> (and (anvil.sure-expr? A) (anvil.sure-expr? B))
+  X -> (anvil.sure-test? X))
+
+\\ The same for a test, whose value must also be true or false.
+(define anvil.sure-test?
+  X -> (boolean? X) where (not (cons? X))
+  [not A] -> (anvil.sure-test? A)
+  [Op | Args] -> (every? (fn anvil.sure-expr?) Args)
+    where (element? Op [= cons? number? string? symbol? boolean?])
+  _ -> false)
+
 \\ Quiet expressions can fail but have no other effect, so they can change
 \\ places with each other.
 (define anvil.quiet-expr?
@@ -175,9 +191,12 @@
                       (every? (fn anvil.quiet-expr?) Args)))
 
 (define anvil.impure-pairs
-  [] -> []
-  [[_ | E] | Ps] -> (anvil.impure-pairs Ps) where (anvil.pure-expr? E)
-  [P | Ps] -> [P | (anvil.impure-pairs Ps)])
+  Pairs -> (anvil.pairs-without (fn anvil.sure-expr?) Pairs))
+
+(define anvil.pairs-without
+  _ [] -> []
+  Ok? [[_ | E] | Ps] -> (anvil.pairs-without Ok? Ps) where (Ok? E)
+  Ok? [P | Ps] -> [P | (anvil.pairs-without Ok? Ps)])
 
 \\ Call was matched with Subst. What is not pure must have matched only once,
 \\ and may not be moved ahead of something in Call that has effects.
@@ -194,7 +213,7 @@
   Pairs Body -> (anvil.apply-kl-subst Body Pairs)
     where (anvil.direct? (anvil.impure-pairs Pairs) Body)
   [[X | E] | Pairs] Body -> (anvil.bind-in-order Pairs (anvil.kl-subst E X Body))
-    where (anvil.pure-expr? E)
+    where (anvil.sure-expr? E)
   [[X | E] | Pairs] Body -> [let X E (anvil.bind-in-order Pairs Body)]
   [] Body -> Body)
 
@@ -209,14 +228,15 @@
              (every? (/. P (anvil.quiet-expr? (tl P))) Impure)))
   _ _ -> false)
 
-\\ A law may drop, copy or swap its variables, so what is not pure may match
+\\ A law is about numbers, so it may drop arithmetic that would fail on others.
+\\ It may also copy or swap its variables, so what is not pure may match
 \\ only one variable, which is used once on each side.
 (define anvil.rewrite-safely
   Term [] -> Term
   Term [[LHS RHS Vars] | Rules] ->
     (let Subst (anvil.match LHS Term Vars [])
       (if (or (= Subst fail)
-              (not (anvil.law-applies? LHS RHS (anvil.impure-pairs Subst))))
+              (not (anvil.law-applies? LHS RHS (anvil.pairs-without (fn anvil.pure-expr?) Subst))))
           (anvil.rewrite-safely Term Rules)
           (anvil.apply-subst RHS Subst))))
 
@@ -326,7 +346,7 @@
              (= DA true) (anvil.sc Fuel B Env Stack DynVars)
              true
              (let DB (anvil.sc Fuel B (anvil.propagate-eq DA Env DynVars) Stack DynVars)
-               (cases (and (= DB false) (anvil.pure-expr? DA)) false
+               (cases (and (= DB false) (anvil.sure-test? DA)) false
                       (= DB true) DA
                       true [and DA DB]))))
 
@@ -336,7 +356,7 @@
              (= DA false) (anvil.sc Fuel B Env Stack DynVars)
              true
              (let DB (anvil.sc Fuel B Env Stack DynVars)
-               (cases (and (= DB true) (anvil.pure-expr? DA)) true
+               (cases (and (= DB true) (anvil.sure-test? DA)) true
                       (= DB false) DA
                       true [or DA DB]))))
 
@@ -348,7 +368,7 @@
              (let PosEnv (anvil.propagate-eq DCond Env DynVars)
                   DThen  (anvil.sc Fuel Then PosEnv Stack DynVars)
                   DElse  (anvil.sc Fuel Else Env Stack DynVars)
-               (if (and (= DThen DElse) (anvil.pure-expr? DCond))
+               (if (and (= DThen DElse) (anvil.sure-test? DCond))
                    DThen
                    [if DCond DThen DElse]))))
 
@@ -398,7 +418,7 @@
              (let PosEnv (anvil.propagate-eq DTest Env DynVars)
                   DExpr  (anvil.sc Fuel Expr PosEnv Stack DynVars)
                   DRest  (anvil.sc-cond Fuel Rest Env Stack DynVars)
-               (if (and (= DExpr DRest) (anvil.pure-expr? DTest))
+               (if (and (= DExpr DRest) (anvil.sure-test? DTest))
                    DExpr
                    [if DTest DExpr DRest])))))
 
@@ -447,7 +467,8 @@
   [defun F Params Body] Fuel F Args Env Stack DynVars ->
     (if (= (length Params) (length Args))
         (let Call [F | Args]
-             LiveVars (anvil.free-vars Call [] DynVars [])
+             \\ In the order of the call, so that arguments are still run in order.
+             LiveVars (reverse (anvil.free-vars Call [] DynVars []))
              ResFn (gensym (intern (cn (str F) "_spec")))
              FreshParams (map (/. Unused (gensym (protect d))) LiveVars)
              ParamSubst (anvil.zip-alist LiveVars FreshParams)

@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     plain = "\n".join(l for l in effects.splitlines() if not l.startswith("(anvil.allow-unfold"))
     (work / "effects.shen").write_text(effects)
     (work / "effects-plain.shen").write_text(plain)
-    targets = ["by-cond"] + [f"p{i}" for i in range(1, 21)]
+    targets = ["by-cond"] + [f"p{i}" for i in range(1, 21)] + [f"q{i}" for i in range(1, 8)]
     out = run(cli, "forge", "--closed", "effects.shen", "-e", "app-main", "-o", "effects-app",
               *targets, cwd=work)
     if "Supercompiled p13 (1 residual helpers)" not in out:
@@ -90,6 +90,8 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         "app-main", cwd=work)
     before = run(work / "effects-plain-app", cwd=work)
     after = run(work / "effects-app", cwd=work)
+    if "Supercompiled q7 (1 residual helpers)" not in out or 'q7 "a" is' not in before:
+        raise SystemExit(f"q7 no longer tests which error comes first:\n{out}\n{before}")
     if before != after or "<1><10><1><13><1><16>p12 -15" not in before:
         raise SystemExit(f"specialising changed effects:\n{before}\nbecame\n{after}")
 
