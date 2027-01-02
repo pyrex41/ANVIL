@@ -58,22 +58,24 @@
 (define anvil.pure-num-op?
   Op -> (element? Op [+ - * > < >= <=]))
 
+\\ A subterm is discarded only if it is pure: an expression that may print,
+\\ assign or fail has to run as often as it did, and in the same order.
 (define anvil.eval-pure
-  [hd [cons A _]] _ -> A
-  [tl [cons _ B]] _ -> B
-  [cons? [cons _ _]] _ -> true
+  [hd [cons A B]] _ -> A where (anvil.pure-expr? B)
+  [tl [cons A B]] _ -> B where (anvil.pure-expr? A)
+  [cons? [cons A B]] _ -> true where (anvil.pure-expr? [cons A B])
   [cons? []] _ -> false
   [cons? X] DynVars -> false where (anvil.static-atom? X DynVars)
   [empty? []] _ -> true
-  [empty? [cons _ _]] _ -> false
+  [empty? [cons A B]] _ -> false where (anvil.pure-expr? [cons A B])
   [not true] _ -> false
   [not false] _ -> true
-  [= X X] _ -> true
-  [= [cons _ _] []] _ -> false
-  [= [] [cons _ _]] _ -> false
+  [= X X] _ -> true where (anvil.pure-expr? X)
+  [= [cons A B] []] _ -> false where (anvil.pure-expr? [cons A B])
+  [= [] [cons A B]] _ -> false where (anvil.pure-expr? [cons A B])
   [= [cons A B] [cons C D]] DynVars ->
     (let E1 (anvil.eval-pure [= A C] DynVars)
-      (cases (= E1 false) false
+      (cases (and (= E1 false) (anvil.pure-expr? [cons B D])) false
              (= E1 true) (anvil.eval-pure [= B D] DynVars)
              true [= [cons A B] [cons C D]]))
   [= A B] DynVars -> (= A B)
@@ -154,15 +156,87 @@
     (and (anvil.embed-sized? S T DynVars) (anvil.embed-all-sized? Ss Ts DynVars))
   _ _ _ -> false)
 
+\\ --- 2b. Keeping effects: what may be dropped, copied or moved ---
+
+\\ What is known of X no longer holds where X is bound again.
+(define anvil.forget
+  _ [] -> []
+  X [[Y | V] | Env] -> (if (or (= X Y) (anvil.free-sym? X V))
+                           (anvil.forget X Env)
+                           [[Y | V] | (anvil.forget X Env)]))
+
+\\ Quiet expressions can fail but have no other effect, so they can change
+\\ places with each other.
+(define anvil.quiet-expr?
+  [protect _] -> true
+  X -> true where (not (cons? X))
+  [Op | Args] -> (and (symbol? Op)
+                      (or (element? Op [hd tl /]) (anvil.pure-op? Op))
+                      (every? (fn anvil.quiet-expr?) Args)))
+
+(define anvil.impure-pairs
+  [] -> []
+  [[_ | E] | Ps] -> (anvil.impure-pairs Ps) where (anvil.pure-expr? E)
+  [P | Ps] -> [P | (anvil.impure-pairs Ps)])
+
+\\ Call was matched with Subst. What is not pure must have matched only once,
+\\ and may not be moved ahead of something in Call that has effects.
+(define anvil.safe-match?
+  [_ | Args] Subst ->
+    (let Impure (anvil.impure-pairs Subst)
+      (or (empty? Impure)
+          (and (every? (/. P (= 1 (occurrences (hd P) Args))) Impure)
+               (every? (fn anvil.quiet-expr?) Args)))))
+
+\\ Body with each variable bound to its expression. Pairs are in the order in
+\\ which the expressions run.
+(define anvil.bind-in-order
+  Pairs Body -> (anvil.apply-kl-subst Body Pairs)
+    where (anvil.direct? (anvil.impure-pairs Pairs) Body)
+  [[X | E] | Pairs] Body -> (anvil.bind-in-order Pairs (anvil.kl-subst E X Body))
+    where (anvil.pure-expr? E)
+  [[X | E] | Pairs] Body -> [let X E (anvil.bind-in-order Pairs Body)]
+  [] Body -> Body)
+
+\\ They can be written into a call if the order does not matter.
+(define anvil.direct?
+  [] _ -> true
+  Impure [F | Args] ->
+    (and (every? (/. A (or (not (cons? A)) (= (hd A) protect))) Args)
+         (not (anvil.kl-reserved? F))
+         (every? (/. P (= 1 (occurrences (hd P) Args))) Impure)
+         (or (empty? (tl Impure))
+             (every? (/. P (anvil.quiet-expr? (tl P))) Impure)))
+  _ _ -> false)
+
+\\ A law may drop, copy or swap its variables, so what is not pure may match
+\\ only one variable, which is used once on each side.
+(define anvil.rewrite-safely
+  Term [] -> Term
+  Term [[LHS RHS Vars] | Rules] ->
+    (let Subst (anvil.match LHS Term Vars [])
+      (if (or (= Subst fail)
+              (not (anvil.law-applies? LHS RHS (anvil.impure-pairs Subst))))
+          (anvil.rewrite-safely Term Rules)
+          (anvil.apply-subst RHS Subst))))
+
+(define anvil.law-applies?
+  _ _ [] -> true
+  LHS RHS [[X | _]] -> (and (= 1 (occurrences X LHS)) (= 1 (occurrences X RHS)))
+  _ _ _ -> false)
+
 \\ --- 3. Instance / Renaming Check, Whistle & MSG Generalization ---
 
 (define anvil.find-fold
   _ [] -> []
   Call [[AncCall ResFn AncVars] | Rest] ->
     (let Subst (anvil.match AncCall Call AncVars [])
-      (if (= Subst fail)
+      (if (or (= Subst fail) (not (anvil.safe-match? AncCall Subst)))
           (anvil.find-fold Call Rest)
-          [ResFn | (map (/. V (anvil.apply-subst V Subst)) AncVars)])))
+          \\ Values can mention the same variables, so name the parameters afresh.
+          (let Fresh (map (/. V [V | (gensym (protect b))]) AncVars)
+               Pairs (map (/. P [(anvil.apply-subst (hd P) Fresh) | (tl P)]) (reverse Subst))
+            (anvil.bind-in-order Pairs [ResFn | (map (fn tl) Fresh)])))))
 
 (define anvil.find-whistle
   _ [] _ -> []
@@ -288,12 +362,12 @@
                (or (not (cons? DVal))
                    (= (hd DVal) protect)
                    (<= (occurrences X Body) 1)))
-          (anvil.sc Fuel (anvil.kl-subst DVal X Body) Env Stack DynVars)
-          (let DBody (anvil.sc Fuel Body Env Stack InnerDyn)
+          (anvil.sc Fuel (anvil.kl-subst DVal X Body) (anvil.forget X Env) Stack DynVars)
+          (let DBody (anvil.sc Fuel Body (anvil.forget X Env) Stack InnerDyn)
             (if (= DBody X) DVal [let X DVal DBody]))))
 
   Fuel [lambda X Body] Env Stack DynVars ->
-    [lambda X (anvil.sc Fuel Body (remove (assoc X Env) Env) Stack (adjoin X DynVars))]
+    [lambda X (anvil.sc Fuel Body (anvil.forget X Env) Stack (adjoin X DynVars))]
 
   Fuel [freeze Body] Env Stack DynVars ->
     [freeze (anvil.sc Fuel Body Env Stack DynVars)]
@@ -306,7 +380,7 @@
     (let DArgs (map (/. A (anvil.sc Fuel A Env Stack DynVars)) Args)
          Folded (anvil.eval-pure [Op | DArgs] DynVars)
          Rewritten (if (cons? Folded)
-                       (anvil.rewrite-root Folded (value anvil.*rules*))
+                       (anvil.rewrite-safely Folded (value anvil.*rules*))
                        Folded)
       (if (not (= Rewritten Folded))
           (anvil.sc (- Fuel 1) Rewritten Env Stack DynVars)
@@ -324,7 +398,9 @@
              (let PosEnv (anvil.propagate-eq DTest Env DynVars)
                   DExpr  (anvil.sc Fuel Expr PosEnv Stack DynVars)
                   DRest  (anvil.sc-cond Fuel Rest Env Stack DynVars)
-               (if (= DExpr DRest) DExpr [if DTest DExpr DRest])))))
+               (if (and (= DExpr DRest) (anvil.pure-expr? DTest))
+                   DExpr
+                   [if DTest DExpr DRest])))))
 
 (define anvil.sc-call
   0 Expr _ _ _ -> Expr
@@ -346,15 +422,16 @@
                    GenVars (union (map (fn hd) Bindings) DynVars)
                    AlreadySeen (anvil.find-fold GenExpr (append Stack (value anvil.*spec-cache*)))
                 (cases
-                  (cons? AlreadySeen)
-                  (anvil.apply-kl-subst AlreadySeen Bindings)
+                  (and (cons? AlreadySeen) (anvil.safe-match? GenExpr Bindings))
+                  (anvil.bind-in-order Bindings AlreadySeen)
 
                   (and (cons? Bindings)
+                       (anvil.safe-match? GenExpr Bindings)
                        (not (= GenExpr [F | Args]))
                        (anvil.some? (/. A (anvil.has-static? A GenVars)) (tl GenExpr))
                        (= [] (anvil.find-whistle GenExpr Stack GenVars)))
                   (let Spec (anvil.unfold-and-memo (- Fuel 1) F (tl GenExpr) Env Stack GenVars)
-                    (anvil.apply-kl-subst Spec Bindings))
+                    (anvil.bind-in-order Bindings Spec))
 
                   true [F | Args]))
               (anvil.unfold-and-memo Fuel F Args Env Stack DynVars)))

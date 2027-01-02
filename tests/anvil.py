@@ -76,6 +76,23 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     if (not loop_kl or "exec-loop_spec" not in loop_kl or "[exec-loop " in loop_kl):
         raise SystemExit(f"run-loop was not folded into a residual loop:\n{loop_kl}")
 
+    # 4b. Specialising must not drop, repeat or reorder effects and errors.
+    effects = (ROOT / "tests/effects.shen").read_text()
+    plain = "\n".join(l for l in effects.splitlines() if not l.startswith("(anvil.allow-unfold"))
+    (work / "effects.shen").write_text(effects)
+    (work / "effects-plain.shen").write_text(plain)
+    targets = ["by-cond"] + [f"p{i}" for i in range(1, 21)]
+    out = run(cli, "forge", "--closed", "effects.shen", "-e", "app-main", "-o", "effects-app",
+              *targets, cwd=work)
+    if "Supercompiled p13 (1 residual helpers)" not in out:
+        raise SystemExit(f"effects.shen no longer exercises folding:\n{out}")
+    run(cli, "forge", "--closed", "effects-plain.shen", "-e", "app-main", "-o", "effects-plain-app",
+        "app-main", cwd=work)
+    before = run(work / "effects-plain-app", cwd=work)
+    after = run(work / "effects-app", cwd=work)
+    if before != after or "<1><10><1><13><1><16>p12 -15" not in before:
+        raise SystemExit(f"specialising changed effects:\n{before}\nbecame\n{after}")
+
     # 5. Forge factor.shen (--closed) and verify native -m egraph factoring & folding.
     factor_src = shutil.copy(ROOT / "examples/factor.shen", work / "factor.shen")
     factor_bin = work / "factor-app"
