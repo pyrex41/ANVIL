@@ -555,7 +555,65 @@
                         Step (hol.r-trans (hol.ax-add-suc X (hol.zero-tm))
                                           (hol.hol-ap-term (hol.suc-tm) IH))
                      (hol.r-induct-nat x Base Step P))))
+
+         \\ --- Regressions: each of these once led to a proof of hol-false ---
+         (hol-test.assert-fails "reject-two-step-circular-definition"
+           (freeze (let _ (hol.r-new-def cyc-a [const cyc-b bool])
+                     (hol.r-new-def cyc-b (hol.mk-not [const cyc-a bool])))))
+         (hol-test.assert-ok "definition-may-mention-an-undefined-name"
+           (freeze (let _ (hol.r-new-def uses-later (hol.mk-not [const later bool]))
+                     (hol.r-new-def later (hol.true-tm)))))
+         (hol-test.assert-true "inst-avoids-replaced-names-when-renaming"
+           \\ \x. a, with x_p := x, must stay the identity on a
+           (let XP (hol.mk-var x_p bool)
+                XB (hol.mk-var x bool)
+                Id (hol.r-refl [abs x bool XB])
+                Res (hol.r-inst [[XP XB]] Id)
+             (hol.alpha-eq? (hd (hol.dest-eq (hol.thm-concl Res))) [abs y bool (hol.mk-var y bool)])))
+         (hol-test.assert-true "inst-renames-through-two-binders"
+           (let F (hol.mk-var f [fun bool [fun bool bool]])
+                V (/. N (hol.mk-var N bool))
+                Body (/. A B C [app [app F A] [app [app F B] C]])
+                Tm [abs x bool [abs y bool (Body (V x) (V y) (V z))]]
+                Res (hol.r-inst [[(V z) [app [app F (V x)] (V y)]] [(V x_p) (V y)] [(V y_p) (V x)]]
+                                (hol.r-refl Tm))
+             (hol.alpha-eq? (hd (hol.dest-eq (hol.thm-concl Res)))
+                            [abs u bool [abs w bool (Body (V u) (V w) [app [app F (V x)] (V y)])]])))
+         (hol-test.assert-fails "reject-equality-at-a-wrong-type"
+           (freeze (hol.dest-eq [app [app [const = [fun bool [fun nat bool]]] P] X])))
+
+         \\ --- Type operators ---
+         (hol-test.assert-ok "type-operator"
+           (freeze (let V [tyvar va]
+                        Pred [abs r [fun V bool] (hol.true-tm)]
+                        W (hol.mk-var w [fun V bool])
+                        Th (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app Pred W])) (hol.logic-truth))
+                     (hol.r-new-type-op box [V] abs-box rep-box Th))))
+         (hol-test.assert-true "type-operator-instance"
+           (= (hol.subst-type [[[tyvar va] nat]] [box [tyvar va]]) [box nat]))
+         (hol-test.assert-fails "reject-type-operator-missing-parameter"
+           (freeze (let Pred [abs r [fun [tyvar va] bool] (hol.true-tm)]
+                        W (hol.mk-var w [fun [tyvar va] bool])
+                        Th (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app Pred W])) (hol.logic-truth))
+                     (hol.r-new-type-op box2 [] abs-box2 rep-box2 Th))))
+         (hol-test.assert-fails "reject-type-operator-repeated-parameter"
+           (freeze (let Pred [abs r bool (hol.true-tm)]
+                        Th (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app Pred P])) (hol.logic-truth))
+                     (hol.r-new-type-op box3 [[tyvar va] [tyvar va]] abs-box3 rep-box3 Th))))
+         (hol-test.assert-fails "reject-two-step-circular-type"
+           \\ big1 is all of big2 -> bool, and big2 is all of big1
+           (freeze (let All (/. Ty (let Pred [abs r Ty (hol.true-tm)]
+                                     (hol.r-eq-mp (hol.hol-sym (hol.hol-beta-conv [app Pred (hol.mk-var w Ty)]))
+                                                  (hol.logic-truth))))
+                        _ (hol.r-new-type-def big1 abs-big1 rep-big1 (All [fun big2 bool]))
+                     (hol.r-new-type-def big2 abs-big2 rep-big2 (All big1)))))
        ]))
 
 (hol-test.run)
+
+\\ Theorems from before a reset must not open after it.
+(set hol-test.*old* (hol.logic-truth))
+(hol.reset-kernel-state)
+(hol-test.assert-fails "reject-theorem-from-before-reset"
+  (freeze (hol.thm-concl (value hol-test.*old*))))
 (output "ALL HOL KERNEL SOUNDNESS TESTS PASSED~%")
