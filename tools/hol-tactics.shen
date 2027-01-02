@@ -167,6 +167,7 @@
   _ _ true -> [(hol.true-tm) bool]
   _ _ false -> [(hol.false-tm) bool]
   _ _ N -> [(hol.numeral N) nat]  where (number? N)
+  _ _ S -> [(hol.string-tm S) string]  where (string? S)
   Env Free S -> (hol.elab-name Env Free S)  where (symbol? S)
   _ _ [H | T] -> [[H | T] (hol.type-of [H | T])]  where (hol.raw? H)
   Env Free [: S Ty] -> (let R (hol.elab Env Free S)
@@ -243,6 +244,7 @@
   [const cond _] -> if
   [const hol-true _] -> true
   [const hol-false _] -> false
+  [const string.end _] -> ""
   [const N _] -> N
   [var N _] -> N
   [abs N _ B] -> (hol.show-binder lam N (hol.show B))
@@ -253,6 +255,9 @@
   [app [app [const ==> _] A] B] -> (hol.show-infix ==> (hol.show A) (hol.show B))
   [app [app [const conj _] A] B] -> (hol.show-infix and (hol.show A) (hol.show B))
   [app [app [const disj _] A] B] -> (hol.show-infix or (hol.show A) (hol.show B))
+  [app [const B T] X] -> (let S (hol.string-of [app [const B T] X])
+                           (if (= S fail) [B (hol.show X)] S))
+    where (element? B [string.0 string.1])
   [app F X] -> (hol.show-app F [(hol.show X)]))
 
 (define hol.show-app
@@ -472,11 +477,18 @@
             (hol.rule Fixed Cs (hol.eqf-intro (hol.not-sym Th))))
   Fixed Cs Th [app [const ~ _] _] -> (hol.rule Fixed Cs (hol.eqf-intro Th))
   _ _ _ [const hol-true _] -> []
+  \\ c x = v, with c a constructor, replaces the variable v
+  Fixed Cs Th [app [app [const = Ty] L] R] -> (hol.rule Fixed Cs (hol.hol-sym Th))
+    where (and (hol.constructor? (hol.head L)) (hol.usable-lhs? Fixed R L) (= (hd R) var))
   Fixed Cs Th [app [app [const = Ty] L] R] ->
     (if (hol.usable-lhs? Fixed L R)
         (hol.rule Fixed Cs Th)
         (hol.rule Fixed Cs (hol.hol-eqt-intro Th)))
   Fixed Cs Th _ -> (hol.rule Fixed Cs (hol.hol-eqt-intro Th)))
+
+(define hol.constructor?
+  [const N _] -> (trap-error (get N hol.constructor) (/. E false))
+  _ -> false)
 
 (define hol.not-sym
   Th -> (let LR (hol.dest-eq (hol.dest-not (hol.thm-concl Th)))
@@ -1006,16 +1018,31 @@
 \\ From a fact !xs. A ==> B and facts that match A and the premises after it,
 \\ a new assumption.
 (define hol.forward
-  New N Hs G ->
-    (hol.note New
-      (hol.foldl (/. Th H (let R (hol.mp-match Th (hol.fact H G))
-                            (if (= R fail)
-                                (do (hol.print-goal G)
-                                    (error "hol.forward: ~A does not fit ~A" H
-                                           (hol.show (hol.thm-concl Th))))
-                                R)))
-                 (hol.fact N G) Hs)
-      G))
+  New N Hs G -> (hol.note New (hol.resolve-with N Hs G) G))
+
+(define hol.resolve-with
+  N Hs G ->
+    (hol.foldl (/. Th H (let R (hol.mp-match Th (hol.fact H G))
+                          (if (= R fail)
+                              (do (hol.print-goal G)
+                                  (error "hol.forward: ~A does not fit ~A" H
+                                         (hol.show (hol.thm-concl Th))))
+                              R)))
+               (hol.fresh-types (hol.fact N G)) Hs))
+
+\\ Rename type variables that are not in hypotheses, so that they cannot be
+\\ confused with those of the goal when only some are instantiated.
+(define hol.fresh-types
+  Th -> (let Held (mapcan (fn hol.term-tyvars) (hol.thm-hyps Th))
+             Free (hol.without-all Held (hol.term-tyvars (hol.thm-concl Th)))
+          (if (empty? Free)
+              Th
+              (hol.r-inst-type (map (/. V [V [tyvar (gensym 't)]]) Free) Th))))
+
+\\ Use a fact as hol.apply does, after settling its first premises as
+\\ hol.forward does.
+(define hol.apply-to
+  N Hs G -> (hol.apply (hol.resolve-with N Hs G) G))
 
 (define hol.mp-match
   Th ThA -> (hol.mp-match-h (hol.fvars-list (hol.thm-hyps Th)) [] Th ThA (hol.thm-concl Th)))
@@ -1223,11 +1250,174 @@
              true (hol.auto-asms Ths Rest [As C]))))
 
 (define hol.split-if
-  [As C] -> (let Cs (hol.find-if [] C)
+  [As C] -> (let Cs (hol.find-if-in [C | (map (/. A (hd (tl A))) As)])
               (if (empty? Cs) same (hol.by-cases-fm (hol.new-name h As) (hd Cs) [As C]))))
+
+(define hol.find-if-in
+  [] -> []
+  [Tm | Tms] -> (let R (hol.find-if [] Tm) (if (empty? R) (hol.find-if-in Tms) R)))
 
 (define hol.find-if
   Bs [app [app [app [const cond _] P] A] B] -> [P]  where (not (hol.mentions? Bs P))
   Bs [app F X] -> (let R (hol.find-if Bs F) (if (empty? R) (hol.find-if Bs X) R))
   Bs [abs N Ty B] -> (hol.find-if [[var N Ty] | Bs] B)
   _ _ -> [])
+
+\\ --- chain: backward search through facts and assumptions ---
+\\ Close the goal with the named facts and the assumptions. A fact
+\\ !xs. A ==> B ==> C is used when C matches the goal. Then A and B are to be
+\\ shown, and a variable in A that C does not settle is settled by matching A
+\\ with an assumption. Before that, each goal is tried with the simplifier.
+
+(define hol.chain
+  Names G -> (hol.chain-to 5 Names G))
+
+(define hol.chain-to
+  Depth Names [As [app [const ! T] [abs N Ty B]]] ->
+    (hol.then-one (hol.auto-goal [] [As [app [const ! T] [abs N Ty B]]]) (hol.chain-to Depth Names))
+  Depth Names [As [app [app [const ==> T] A] B]] ->
+    (hol.then-one (hol.auto-goal [] [As [app [app [const ==> T] A] B]]) (hol.chain-to Depth Names))
+  Depth Names [As [app [app [const conj T] A] B]] ->
+    (hol.then-all (hol.split [As [app [app [const conj T] A] B]]) (hol.chain-to Depth Names))
+  Depth Names [As C] ->
+    (let Given (append (hol.thms Names) (map (/. A (hol.r-assume (hd (tl A)))) As))
+         Vars (hol.goal-vars [As C])
+         Clauses (mapcan (/. Th (hol.clauses Vars Th)) Given)
+         Ground (hol.ground-clauses Clauses)
+         Env [(hol.goal-simpset [] As) Vars Clauses Ground]
+         Th0 (hol.chain-goal Env Depth C)
+         Th (if (and (= Th0 fail) (not (= C (hol.false-tm))))
+                (let ThF (hol.chain-goal Env Depth (hol.false-tm))
+                  (if (= ThF fail) fail (hol.efq ThF C)))
+                Th0)
+      (if (= Th fail)
+          (do (hol.print-goal [As C]) (error "hol.chain: no proof found"))
+          (hol.done Th))))
+
+\\ [OpenVars Premises Theorem], with the premises among its hypotheses.
+(define hol.clauses
+  Avoid Th0 -> (let Th (hol.fresh-types Th0)
+                  Free (hol.without-all (hol.fvars-list (hol.thm-hyps Th)) (hol.fvars (hol.thm-concl Th)))
+                  Vs (map (/. V [var (gensym (hd (tl V))) (hd (tl (tl V)))]) Free)
+                  Th1 (if (empty? Free) Th (hol.r-inst (hol.pairs Free Vs) Th))
+                (hol.clauses-h Avoid Vs [] Th1 (hol.thm-concl Th1))))
+
+(define hol.without-all
+  Gone Vs -> (hol.filter-list (/. V (not (element? V Gone))) Vs))
+
+(define hol.clauses-h
+  Avoid Vs Cs Th [app [const ! _] [abs N Ty B]] ->
+    (let V [var (gensym N) Ty]
+         Th1 (hol.forall-elim V Th)
+      (hol.clauses-h Avoid [V | Vs] Cs Th1 (hol.thm-concl Th1)))
+  Avoid Vs Cs Th [app [app [const conj _] A] B] ->
+    (append (hol.clauses-h Avoid Vs Cs (hol.conj-eliml Th) A)
+            (hol.clauses-h Avoid Vs Cs (hol.conj-elimr Th) B))
+  Avoid Vs Cs Th [app [app [const ==> _] A] B] ->
+    (hol.clauses-h Avoid Vs (append Cs (hol.conj-parts A)) (hol.undisch-parts Th) B)
+  \\ ~ A is also A ==> false
+  _ Vs Cs Th [app [const ~ T] A] ->
+    [[Vs Cs Th] [Vs (append Cs (hol.conj-parts A)) (hol.not-elim Th (hol.join-parts A))]]
+    where (not (hol.exists? [app [const ~ T] A]))
+  _ Vs Cs Th _ -> [[Vs Cs Th]])
+
+(define hol.conj-parts
+  [app [app [const conj _] A] B] -> (append (hol.conj-parts A) (hol.conj-parts B))
+  A -> [A])
+
+\\ Undischarge A and B and C as three hypotheses.
+(define hol.undisch-parts
+  Th -> (hol.r-mp Th (hol.join-parts (hd (hol.dest-imp (hol.thm-concl Th))))))
+
+(define hol.join-parts
+  [app [app [const conj _] A] B] -> (hol.conj-intro (hol.join-parts A) (hol.join-parts B))
+  A -> (hol.r-assume A))
+
+(define hol.chain-goal
+  [SS Fixed Clauses Ground] Depth C ->
+    (let Simp (hol.simp-conv SS C)
+         C1 (hol.after Simp C)
+      (cases (= C1 (hol.true-tm)) (hol.hol-eqt-elim (hol.conv-thm Simp C))
+             (= Depth 0) fail
+             (hol.compound? C) (hol.chain-parts [SS Fixed Clauses Ground] Depth C)
+             true (let Th (hol.chain-by [SS Fixed Clauses Ground] Depth C Clauses)
+                    (if (or (not (= Th fail)) (= Simp same))
+                        Th
+                        (let Th1 (hol.chain-by [SS Fixed Clauses Ground] Depth C1 Clauses)
+                          (if (= Th1 fail) fail (hol.r-eq-mp (hol.hol-sym Simp) Th1))))))))
+
+(define hol.compound?
+  [app [const ! _] [abs _ _ _]] -> true
+  [app [app [const C _] _] _] -> (element? C [conj ==>])
+  _ -> false)
+
+(define hol.chain-parts
+  [SS Fixed Clauses Ground] Depth [app [const ! _] [abs N Ty B]] ->
+    (let VB (hol.var-of-binder (append Fixed (hd (tl SS))) [abs N Ty B])
+         Th (hol.chain-goal [SS [(hd VB) | Fixed] Clauses Ground] Depth (hd (tl VB)))
+      (if (= Th fail) fail (hol.forall-intro (hd VB) Th)))
+  Env Depth [app [app [const conj _] A] B] ->
+    (let ThA (hol.chain-goal Env Depth A)
+         ThB (if (= ThA fail) fail (hol.chain-goal Env Depth B))
+      (if (= ThB fail) fail (hol.conj-intro ThA ThB)))
+  [SS Fixed Clauses Ground] Depth [app [app _ A] B] ->
+    (let ThA (hol.r-assume A)
+         New (hol.clauses Fixed ThA)
+         Th (hol.chain-goal [(hol.add-thms [ThA] SS) Fixed (append New Clauses)
+                             (append (hol.ground-clauses New) Ground)] Depth B)
+      (if (= Th fail) fail (hol.r-disch A Th))))
+
+(define hol.ground-clauses
+  Ks -> (hol.filter-list (/. K (and (empty? (hd K)) (empty? (hd (tl K))))) Ks))
+
+(define hol.chain-by
+  _ _ _ [] -> fail
+  Env Depth C [[Vs Cs Th] | Rest] ->
+    (let M (hol.match-open Vs (hol.thm-concl Th) C)
+         R (if (= M fail) fail (hol.chain-premises Env Depth (hol.at-match M [Vs Cs Th])))
+      (if (= R fail) (hol.chain-by Env Depth C Rest) R)))
+
+\\ Match when only Vs may be instantiated.
+(define hol.match-open
+  Vs Pat Tm -> (if (= (hol.head-name Pat) (hol.head-name Tm))
+                   (hol.match (hol.filter-list (/. V (not (element? V Vs))) (hol.fvars Pat)) Pat Tm)
+                   fail)
+               where (not (element? (hol.head Pat) Vs))
+  Vs Pat Tm -> (hol.match (hol.filter-list (/. V (not (element? V Vs))) (hol.fvars Pat)) Pat Tm))
+
+(define hol.head-name
+  Tm -> (let H (hol.head Tm) (if (= (hd H) abs) abs (hd (tl H)))))
+
+(define hol.at-match
+  M [Vs Cs Th] -> [(map (/. V (hol.subst-term-ty (hd (tl M)) V))
+                        (hol.filter-list (/. V (empty? (hol.assoc-pair V (hd M)))) Vs))
+                   (map (/. C (hol.inst-sub-term M C)) Cs)
+                   (hol.inst-sub M Th)])
+
+(define hol.chain-premises
+  _ _ [_ [] Th] -> Th
+  Env Depth [Vs [C | Cs] Th] ->
+    (if (hol.mentions? Vs C)
+        (hol.chain-ground Env Depth [Vs [C | Cs] Th]
+          (append (hol.refl-for Vs C) (hd (tl (tl (tl Env))))))
+        (let ThC (hol.chain-goal Env (- Depth 1) C)
+          (if (= ThC fail) fail (hol.chain-premises Env Depth [Vs Cs (hol.cut-if ThC Th)])))))
+
+\\ x = a, with x open and a not, can be settled by a = a.
+(define hol.refl-for
+  Vs [app [app [const = _] A] B] ->
+    (cases (not (hol.mentions? Vs A)) [[[] [] (hol.r-refl A)]]
+           (not (hol.mentions? Vs B)) [[[] [] (hol.r-refl B)]]
+           true [])
+  _ _ -> [])
+
+(define hol.chain-ground
+  _ _ _ [] -> fail
+  Env Depth [Vs [C | Cs] Th] [[_ _ G] | Gs] ->
+    (let M (hol.match-open Vs C (hol.thm-concl G))
+         R (if (= M fail)
+               fail
+               (let K (hol.at-match M [Vs Cs Th])
+                 (hol.chain-premises Env Depth
+                   [(hd K) (hd (tl K)) (hol.cut-if G (hd (tl (tl K))))])))
+      (if (= R fail) (hol.chain-ground Env Depth [Vs [C | Cs] Th] Gs) R)))

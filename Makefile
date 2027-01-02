@@ -46,10 +46,11 @@ test-anvil: build/anvil
 test-hol: $(DEPS_STAMP) tools/hol-kernel.shen tools/hol-egraph.shen tools/hol-numbers.shen tools/hol-smt.shen tests/hol.shen
 	"$(abspath $(STLIB))" eval -l "$(abspath tools/hol-kernel.shen)" -l "$(abspath tools/hol-egraph.shen)" -l "$(abspath tools/hol-numbers.shen)" -l "$(abspath tools/hol-smt.shen)" -l "$(abspath tests/hol.shen)"
 
-HOL_LIBRARY := $(foreach f,kernel tactics theory inductive datatype,-l "$(abspath tools/hol-$(f).shen)")
+HOL_LIBRARY := $(foreach f,kernel tactics theory inductive datatype data,-l "$(abspath tools/hol-$(f).shen)")
 
 test-hol-datatype: $(DEPS_STAMP)
 	"$(abspath $(STLIB))" eval $(HOL_LIBRARY) -l "$(abspath tests/hol-datatype.shen)" </dev/null
+	"$(abspath $(STLIB))" eval $(HOL_LIBRARY) -l "$(abspath tests/hol-data.shen)" </dev/null
 	"$(abspath $(STLIB))" eval $(HOL_LIBRARY) -l "$(abspath examples/hol-programs.shen)" </dev/null
 
 test-image: build/prover

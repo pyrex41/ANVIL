@@ -58,9 +58,39 @@
 \\ The goal !x. P becomes one goal for each constructor. For types defined
 \\ together the goal is a conjunction with one such part for each.
 (define hol.induct
-  [As C] -> (let Ty (hd (hol.dest-forall (hd (hol.conj-parts-all C))))
-                 Info (hol.type-info Ty)
-              (hol.induct-with (concat (hd (hd Info)) .induct) [As C])))
+  [As C] -> (let Parts (hol.conj-parts-all C)
+                 Info (hol.type-info (hol.part-type (hd Parts)))
+                 N (concat (hd (hd Info)) .induct)
+                 Fam (map (/. T (hol.make-type T (hol.type-args (hol.part-type (hd Parts))))) (hd Info))
+              (if (= (length Fam) (length Parts))
+                  (hol.induct-with N [As C])
+                  (hol.induct-some N Fam Parts [As C]))))
+
+(define hol.part-type
+  P -> (hd (hol.dest-forall P)))
+
+\\ The goal says nothing about some types of the family.
+(define hol.induct-some
+  N Fam Parts [As C] ->
+    (let All (map (/. T (let Hit (hol.filter-list (/. P (= T (hol.part-type P))) Parts)
+                          (if (empty? Hit) (hol.mk-forall z T (hol.true-tm)) (hd Hit)))) Fam)
+         Wanted (map (/. T (hol.some? (/. P (= T (hol.part-type P))) Parts)) Fam)
+         R (hol.then-all (hol.induct-with N [As (hol.conj-list All)]) (fn hol.drop-trivial))
+      [(hd R) (/. Ths (hol.conj-thms (hol.keep Wanted
+                                       (hol.conjuncts-n (length Fam) ((hd (tl R)) Ths)))))]))
+
+(define hol.keep
+  [] [] -> []
+  [true | Ws] [X | Xs] -> [X | (hol.keep Ws Xs)]
+  [_ | Ws] [_ | Xs] -> (hol.keep Ws Xs))
+
+(define hol.drop-trivial
+  [As C] -> (if (= (hol.last-conclusion C) (hol.true-tm)) (hol.rewrite [] [As C]) (hol.one [As C] (/. T T))))
+
+(define hol.last-conclusion
+  [app [const ! _] [abs _ _ B]] -> (hol.last-conclusion B)
+  [app [app [const ==> _] _] B] -> (hol.last-conclusion B)
+  C -> C)
 
 (define hol.induct-with
   N [As C] ->
@@ -285,6 +315,7 @@
        (do (hol.simp-always [(hol.prove [= [prod.rec f [pair x y]] [f x y]] [(hol.rewrite [Pair])])
                              (hol.prove [= [bool.rec x y true] x] [(hol.rewrite [Bool])])
                              (hol.prove [= [bool.rec x y false] y] [(hol.rewrite [Bool])])])
+           (hol.simp-always [(hol.prove [= [pair [fst p] [snd p]] p] [(hol.cases-on p) (hol.simp [])])])
            (hol.register-type bool [bool] [] [[hol-true []] [hol-false []]])
            (hol.theorem bool.cases [! b [or [= b true] [= b false]]]
              [(hol.intros [b]) (hol.by-cases h b) (hol.simp [])])
@@ -513,6 +544,7 @@
          Sub (/. X (hol.rep-of Reps (hol.family-index (hol.type-of X) Fam) X))
          Node (hol.node-term Fam Slots TreeTy K Xs Tys Sub)
          Def (hol.def Name (hol.abs-list Xs (hol.abs-of Reps J Node)))
+         _ (put Name hol.constructor true)
          IsNode [app (hol.head (hol.lhs (hd (hol.nth J Reps)))) Node]
          Is (hol.prove-fm IsNode [(hol.apply Rule) (hol.simp (map (/. R (hol.nth 1 R)) Reps))])
          Rep (hol.nth 4 (hol.nth J Reps))

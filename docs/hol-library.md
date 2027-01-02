@@ -17,6 +17,10 @@ comes from the kernel's rules.
   [(fn hol.induct) (hol.auto [])])
 ```
 
+A larger use is the closed-profile proof in `verification/closed/anvil` of
+[Yggdrasil](https://github.com/pyrex41/yggdrasil), which was first written for
+HOL4.
+
 Run the tests and [two larger examples](../examples/hol-programs.shen), a
 correct compiler and a proof that part of a program runs like the whole:
 
@@ -32,6 +36,7 @@ Load the files in this order, after `hol-kernel.shen`:
 | [hol-theory.shen](../tools/hol-theory.shen) | Logic facts for the simplifier, `if`, pairs, new types |
 | [hol-inductive.shen](../tools/hol-inductive.shen) | `hol.inductive` |
 | [hol-datatype.shen](../tools/hol-datatype.shen) | `hol.datatype`, `hol.define`, `hol.induct` |
+| [hol-data.shen](../tools/hol-data.shen) | Options, lists, tables and strings. Call `(hol.init-data)` instead of `hol.init-theory` |
 
 ## Terms and types
 
@@ -40,6 +45,7 @@ Load the files in this order, after `hol-kernel.shen`:
 | `[f x y]`, `0`, `12`, `true` | application, numerals, truth |
 | `[lam x y b]`, `[! x b]`, `[? x b]`, `[@ x b]` | function, for all, there is, choose |
 | `[= a b]`, `[~ p]`, `[and p q r]`, `[or p q]`, `[==> p q r]`, `[if c a b]` | the connectives |
+| `"abc"` | a string, with `hol-data.shen` loaded |
 | `[: x nat]`, `[! [x nat] b]` | a type, where inference needs help |
 | `nat`, `'a`, `[list 'a]`, `[nat -> nat -> bool]` | types |
 
@@ -76,6 +82,8 @@ over, it is printed.
 | `(hol.intros [x h])` | Name variables and hypotheses |
 | `(hol.apply Fact)` | Use a fact whose conclusion is the goal |
 | `(hol.forward New Fact [H ...])` | Use a fact on assumptions, giving a new one |
+| `(hol.apply-to Fact [H ...])` | The same, after using the fact's first premises on assumptions |
+| `(hol.chain Facts)` | Search backwards through facts and assumptions; proves the goal or fails |
 | `(hol.have H Formula Script)` | Prove a step |
 | `(hol.destruct H [a b])`, `(hol.exists Term)`, `(hol.by-cases H Formula)` | Take an assumption apart, give a witness, split on a formula |
 | `(fn hol.split)`, `(fn hol.left)`, `(fn hol.right)`, `(hol.ext x)` | Prove a conjunction, one side of a disjunction, or equal functions |
