@@ -27,7 +27,7 @@ anvil prove [--cache] FILE
 anvil compile [--closed] [--cache] FILE -o EXECUTABLE
 anvil solve [--cache] FILE
 anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE
-anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] FILE -e ENTRY -o EXECUTABLE [FN ...]
+anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--no-proofs | --require-proofs] [--proof-seconds N] [--assume-laws] FILE -e ENTRY -o EXECUTABLE [FN ...]
 ```
 
 `prove` and `compile` preserve stock THORN inference counts and proof traces.
@@ -49,6 +49,12 @@ cost-guided KLambda extraction, and 1st Futamura unfolding/folding, and saves
 a standalone native executable starting at `ENTRY` (`--closed` tree-shakes
 THORN and verification scaffolding out of the binary; `--print-kl` prints each
 specialized function’s residual KLambda; `--profile` logs per-phase timings).
+`forge` also tries to prove that each function it changed gives the same results
+and effects as before, and reports which it could not. `--require-proofs` saves
+nothing unless all are proved. See [forge-proofs.md](forge-proofs.md).
+A law that is true only of some inputs is used behind a check of them, with the
+original code as the fallback. `--assume-laws` leaves out the check. See
+[laws.md](laws.md).
 
 Only use trusted files. Both commands run Shen code. In particular,
 `compile` runs the setup in your file, including `kb->`. It saves the
@@ -80,13 +86,15 @@ and extracted under a cost model (`anvil.kl-cost`) that penalizes allocations,
 function calls, and multiplications:
 
 ```sh
-anvil forge --closed --print-kl examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
+anvil forge --closed --print-kl --assume-laws examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
 ./factor-app
 ```
 
 `factor-expr` (`(+ (* A B) (* A C))`) and `factor-comm` (`(+ (* B A) (* C A))`)
 extract to a single multiplication and addition, while `factor-fold`
-(`(+ (* X 2) (* X 3))`) factors and constant-folds to `(* 5 X)`.
+(`(+ (* X 2) (* X 3))`) factors and constant-folds to `(* 5 X)`. Without `--assume-laws` these three are
+left as they are: a check that the inputs are whole numbers would cost more than
+the law saves (see [laws.md](laws.md)).
 
 ## Multi-step proof plans, Peano induction & automated case-splitting
 
@@ -119,7 +127,7 @@ To keep ANVIL outside the trusted computing base, emit a bundle with
 `tools/forge-verified.sh` wraps the whole gate:
 
 ```sh
-tools/forge-verified.sh examples/factor.shen app-main build/factor-app build/factor-bundle \
+tools/forge-verified.sh --assume-laws examples/factor.shen app-main build/factor-app build/factor-bundle \
   factor-expr factor-comm factor-fold
 ```
 
@@ -134,7 +142,7 @@ Instead of keeping only one `residual.kl`, `tools/frontier.py` manages a
 content-addressed registry of candidate implementations for the same `spec.kl`:
 
 ```sh
-python3 -B tools/frontier.py examples/factor.shen -e app-main \
+python3 -B tools/frontier.py --assume-laws examples/factor.shen -e app-main \
   --store build/frontier --rounds 3 factor-expr factor-comm factor-fold
 ```
 
@@ -234,8 +242,8 @@ you can reproduce, the command and the output.
 
 ```sh
 # Emit cert-v3 pure S-expression bundle (no certificate.json unless --legacy-json is passed)
-./build/anvil forge --buri-bundle DIR examples/factor.shen -e app-main -o /dev/null factor-expr factor-comm factor-fold
-./build/anvil forge --buri-bundle DIR --legacy-json examples/factor.shen -e app-main -o /dev/null factor-expr factor-comm factor-fold
+./build/anvil forge --assume-laws --buri-bundle DIR examples/factor.shen -e app-main -o /dev/null factor-expr factor-comm factor-fold
+./build/anvil forge --assume-laws --buri-bundle DIR --legacy-json examples/factor.shen -e app-main -o /dev/null factor-expr factor-comm factor-fold
 
 # In-process LCF HOL kernel check (axioms=[select infinity])
 ./build/anvil verify --hol-check examples/factor.shen
@@ -245,7 +253,7 @@ you can reproduce, the command and the output.
 ./build/anvil lower-shen0 IN.kl OUT.shen0 macos [FN ...]
 
 # Zero-VM, zero-GC native ARM64 .dylib/.so + .h + .code.sha256 (gated by AnvilBinaryVerify when BURI_PROVE=1)
-bash tools/forge-verified.sh --shen0-lib examples/factor.shen app-main OUT.dylib BUNDLE_DIR factor-expr factor-comm factor-fold
+bash tools/forge-verified.sh --assume-laws --shen0-lib examples/factor.shen app-main OUT.dylib BUNDLE_DIR factor-expr factor-comm factor-fold
 
 # Evolutionary superoptimizer with persistent counterexamples.json replay and Pareto selection
 python3 tools/evolve.py residual.kl --bank counterexamples.json [--proposer-cmd CMD] [--out report.json]

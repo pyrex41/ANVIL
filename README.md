@@ -47,19 +47,19 @@ export PATH="$PWD/build:$PATH"
 anvil forge --closed --print-kl examples/packet.shen -e app-main -o packet-app handle-frame
 ./packet-app
 
-anvil forge --closed --print-kl examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
-anvil forge --closed --print-kl examples/tree.shen -e app-main -o tree-app fast-sum
+anvil forge --closed --print-kl --assume-laws examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
+anvil forge --closed --print-kl --assume-laws examples/tree.shen -e app-main -o tree-app fast-sum
 anvil forge --closed --print-kl examples/futamura.shen -e app-main -o futamura-app fast-pipeline run-loop
 ```
 
-In `packet.shen`, ANVIL proves `rev-involutive` by structural induction, removes `(rev (rev Frame))` and the dead error branch, and emits `[defun handle-frame [V] [hd V]]` with THORN and `rev` tree-shaken out.
+In `packet.shen`, ANVIL proves `rev-involutive` by structural induction, and emits code that returns `(hd Frame)` when the frame is a proper list and runs the original otherwise. Laws are used only behind such a check, where it pays for itself. `--assume-laws` leaves the checks out, so other inputs (decimals, improper lists) can give different results. See [docs/laws.md](docs/laws.md).
 
 ### 2. Gate closed-binary emission on HOL4 K14 (via Búri)
 
 With a sibling checkout at `../buri` and its locked HOL4 K14 toolchain installed:
 
 ```sh
-tools/forge-verified.sh examples/factor.shen app-main build/factor-app build/factor-bundle \
+tools/forge-verified.sh --assume-laws examples/factor.shen app-main build/factor-app build/factor-bundle \
   factor-expr factor-comm factor-fold
 ```
 
@@ -68,7 +68,7 @@ ANVIL is treated as untrusted: Búri checks SHA-256 digests and the KLambda allo
 ### 3. Screen candidate variants with `prop` shrinking
 
 ```sh
-python3 -B tools/frontier.py examples/factor.shen -e app-main \
+python3 -B tools/frontier.py --assume-laws examples/factor.shen -e app-main \
   --store build/frontier --rounds 3 factor-expr factor-comm factor-fold
 ```
 
@@ -86,7 +86,8 @@ anvil prove examples/auto-geo169.shen     # e-graph congruence + case-splitting 
 ### 5. Run the pure-Shen HOL kernel tests
 
 ```sh
-nix develop --command make test-hol       # 104 soundness & regression checks (incl. ind -> nat and Farkas/Gomory/split SMT replay)
+nix develop --command make test-hol       # 115 soundness & regression checks (incl. ind -> nat and Farkas/Gomory/split SMT replay)
+nix develop --command make test-hol-datatype  # datatypes, recursion, tactics and example proofs
 ```
 
 Only use trusted files. All commands execute Shen code.
@@ -97,6 +98,8 @@ Only use trusted files. All commands execute Shen code.
 | --- | --- |
 | Commands, flags, proof gating, and frontier usage | [docs/usage.md](docs/usage.md) |
 | How the prover, supercompiler, and bundle pipeline work | [docs/design.md](docs/design.md) |
+| What `forge` proves about the functions it specialises | [docs/forge-proofs.md](docs/forge-proofs.md) |
+| Datatypes, recursive functions and tactics on that kernel | [docs/hol-library.md](docs/hol-library.md) |
 | The pure-Shen LCF HOL kernel and its remaining axioms | [docs/hol-kernel.md](docs/hol-kernel.md) |
 | Benchmarks and measurement method (Shen/JIT v0.21) | [docs/measurements.md](docs/measurements.md) |
 | Five-pillar ANVIL × Búri × Shen/0 master plan (all waves done) | [docs/vision-plan.md](docs/vision-plan.md) |
@@ -112,7 +115,7 @@ The five-pillar verification and synthesis stack tracked in [`docs/vision-plan.m
 - **Zero-runtime ARM64 synthesis (`tools/anvil-shen0.shen` & `AnvilBinaryVerifyScript`):** `anvil forge --emit-shen0` and `tools/forge-verified.sh --shen0-lib` emit standalone `<36 KiB` `.dylib` libraries with zero VM/GC symbols and checked 64-bit arithmetic (`SIGTRAP` / `BRK #0` on overflow). `buri/scripts/extract-arm64-code.py --symbol` extracts the exact emitted `word32` instructions from disk, and `AnvilBinaryVerify` proves them in HOL4 K14 (1-bit tamper rejected).
 - **Domain compilers (`examples/domains/`):** `wire_filter.shen`, `policy_engine.shen`, and `bytecode_vm.shen` compile to zero-runtime ARM64 `.dylib` libraries verified by `tests/domains.py` (11,000+ differential `ctypes` checks).
 - **Evolutionary superoptimizer (`tools/evolve.py`):** Multi-mutator and `--proposer-cmd` candidate search with digest deduplication, persistent `counterexamples.json` replay (0 `prop` trials on repeat mutants), and Pareto frontier selection (`tests/evolve_test.py`).
-- **Self-hosted LCF foundation & SMT replay (`tools/hol-*.shen`):** Conservative `:ind -> :nat` construction using only `[select infinity]`, pure-LCF Farkas + Gomory parity cut + disjunction split replay in `tools/hol-smt.shen` (104/104 checks in `make test-hol`), and `anvil verify --hol-check` wired across all four examples.
+- **Self-hosted LCF foundation & SMT replay (`tools/hol-*.shen`):** Conservative `:ind -> :nat` construction using only `[select infinity]`, pure-LCF Farkas + Gomory parity cut + disjunction split replay in `tools/hol-smt.shen` (115 checks in `make test-hol`), and `anvil verify --hol-check` wired across all four examples.
 
 ## Credits and license
 

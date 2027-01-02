@@ -205,6 +205,8 @@ additional modules alongside Shen/JIT’s native `prop` and `egraph` libraries:
   `egraph` pass (`anvil.egraph-optimize`) that saturates pure KLambda
   subexpressions and extracts minimum-cost ASTs (`anvil.kl-cost`) before
   re-folding and `shen-jit.save-closed`.
+- **`tools/anvil-guards.shen`**: Uses laws behind a check of the inputs, with the
+  original code as the fallback ([laws.md](laws.md)).
 - **`tools/anvil-plan.shen` & `tools/anvil-planner.shen`**: Incremental
   lemma-chaining and Peano induction driver (`plan.begin`, `plan.lemma`,
   `plan.induct-nat`) plus an automated e-graph congruence and disjunctive
@@ -213,7 +215,7 @@ additional modules alongside Shen/JIT’s native `prop` and `egraph` libraries:
 - **`tools/anvil-manifest.shen`**: Emits deterministic JSON build witness
   manifests (`--manifest FILE`) and per-phase timing breakdowns (`--profile`)
   recording `mode`, `source`, `target`, `entry`, `closed`, `fuzz_checks`,
-  `defverified`, `verified_laws`, `egraph_rule_count`, `targets` (with residual
+  `defverified`, `verified_laws`, `law_mode`, `egraph_rule_count`, `targets` (with residual
   helper counts), and `profile_ms` prior to `shen-jit.save-closed`.
 
 ## Scoped Maude/Memo State Contract & Soundness Boundaries (v0.3)

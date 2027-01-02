@@ -16,5 +16,6 @@ jobs:
       - run: make
       - run: make test-cli
       - run: make test-anvil
+      - run: make test-proofs
       - run: make test-image
       - run: make test-properties

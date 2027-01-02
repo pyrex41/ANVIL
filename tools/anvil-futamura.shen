@@ -10,6 +10,13 @@
 (set anvil.*residual-defs* [])
 (set anvil.*spec-cache* [])
 (set anvil.*sc-fuel* 256)
+\\ Nested calls that may be unfolded. Code that holds a program needs one or
+\\ more for each instruction, so its size is added.
+(define anvil.fuel-for
+  Expr -> (+ (value anvil.*sc-fuel*) (anvil.code-size Expr)))
+(define anvil.code-size
+  [X | Y] -> (+ (anvil.code-size X) (anvil.code-size Y))
+  _ -> 1)
 (set anvil.*last-egraph-alts* [])
 (set anvil.*bundle-variants* [])
 
@@ -46,39 +53,50 @@
     where (symbol? X)
   X _ -> X)
 
+\\ After (= X Y) is found true, X is replaced by Y, if being equal to Y means
+\\ being Y. It does not for numbers: a whole number equals the same number kept as
+\\ a decimal, but multiplying one can overflow where the other does not.
 (define anvil.propagate-eq
   [= X Y] Env DynVars -> [[X | Y] | Env]
-    where (and (symbol? X) (element? X DynVars) (anvil.pure-term? Y DynVars))
+    where (and (symbol? X) (element? X DynVars) (anvil.equal-is-same? Y DynVars))
   [= Y X] Env DynVars -> [[X | Y] | Env]
-    where (and (symbol? X) (element? X DynVars) (anvil.pure-term? Y DynVars))
+    where (and (symbol? X) (element? X DynVars) (anvil.equal-is-same? Y DynVars))
   [and A B] Env DynVars ->
     (anvil.propagate-eq B (anvil.propagate-eq A Env DynVars) DynVars)
   _ Env _ -> Env)
 
+(define anvil.equal-is-same?
+  [protect _] _ -> true
+  [cons A B] DynVars -> (and (anvil.equal-is-same? A DynVars) (anvil.equal-is-same? B DynVars))
+  X DynVars -> (and (not (number? X)) (anvil.static-atom? X DynVars)))
+
 (define anvil.pure-num-op?
   Op -> (element? Op [+ - * > < >= <=]))
 
+\\ A subterm is discarded only if it is pure: an expression that may print,
+\\ assign or fail has to run as often as it did, and in the same order.
 (define anvil.eval-pure
-  [hd [cons A _]] _ -> A
-  [tl [cons _ B]] _ -> B
-  [cons? [cons _ _]] _ -> true
+  [hd [cons A B]] _ -> A where (anvil.sure-expr? B)
+  [tl [cons A B]] _ -> B where (anvil.sure-expr? A)
+  [cons? [cons A B]] _ -> true where (anvil.sure-expr? [cons A B])
   [cons? []] _ -> false
   [cons? X] DynVars -> false where (anvil.static-atom? X DynVars)
   [empty? []] _ -> true
-  [empty? [cons _ _]] _ -> false
+  [empty? [cons A B]] _ -> false where (anvil.sure-expr? [cons A B])
   [not true] _ -> false
   [not false] _ -> true
-  [= X X] _ -> true
-  [= [cons _ _] []] _ -> false
-  [= [] [cons _ _]] _ -> false
+  [= X X] _ -> true where (anvil.sure-expr? X)
+  [= [cons A B] []] _ -> false where (anvil.sure-expr? [cons A B])
+  [= [] [cons A B]] _ -> false where (anvil.sure-expr? [cons A B])
   [= [cons A B] [cons C D]] DynVars ->
     (let E1 (anvil.eval-pure [= A C] DynVars)
-      (cases (= E1 false) false
+      (cases (and (= E1 false) (anvil.sure-expr? [cons B D])) false
              (= E1 true) (anvil.eval-pure [= B D] DynVars)
              true [= [cons A B] [cons C D]]))
   [= A B] DynVars -> (= A B)
     where (and (anvil.static-atom? A DynVars) (anvil.static-atom? B DynVars))
-  [Op A B] _ -> (eval-kl [Op A B])
+  \\ Left for the program to do if it fails, as it does on overflow.
+  [Op A B] _ -> (trap-error (eval-kl [Op A B]) (/. E [Op A B]))
     where (and (anvil.pure-num-op? Op) (number? A) (number? B))
   [number? X] DynVars -> (number? X) where (anvil.static-atom? X DynVars)
   [string? X] DynVars -> (string? X) where (anvil.static-atom? X DynVars)
@@ -154,23 +172,136 @@
     (and (anvil.embed-sized? S T DynVars) (anvil.embed-all-sized? Ss Ts DynVars))
   _ _ _ -> false)
 
+\\ --- 2b. Keeping effects: what may be dropped, copied or moved ---
+
+\\ What is known of X no longer holds where X is bound again.
+(define anvil.forget
+  _ [] -> []
+  X [[Y | V] | Env] -> (if (or (= X Y) (anvil.free-sym? X V))
+                           (anvil.forget X Env)
+                           [[Y | V] | (anvil.forget X Env)]))
+
+\\ Sure expressions have a value and no effect, so they may be dropped.
+\\ Arithmetic is not among them: it fails if it is given something else.
+(define anvil.sure-expr?
+  [protect _] -> true
+  X -> true where (not (cons? X))
+  [cons A B] -> (and (anvil.sure-expr? A) (anvil.sure-expr? B))
+  X -> (anvil.sure-test? X))
+
+\\ The same for a test, whose value must also be true or false.
+(define anvil.sure-test?
+  X -> (boolean? X) where (not (cons? X))
+  [not A] -> (anvil.sure-test? A)
+  [Op | Args] -> (every? (fn anvil.sure-expr?) Args)
+    where (element? Op [= cons? number? string? symbol? boolean?])
+  _ -> false)
+
+\\ Quiet expressions can fail but have no other effect, so they can change
+\\ places with each other.
+(define anvil.quiet-expr?
+  [protect _] -> true
+  X -> true where (not (cons? X))
+  [Op | Args] -> (and (symbol? Op)
+                      (or (element? Op [hd tl /]) (anvil.pure-op? Op))
+                      (every? (fn anvil.quiet-expr?) Args)))
+
+(define anvil.impure-pairs
+  Pairs -> (anvil.pairs-without (fn anvil.sure-expr?) Pairs))
+
+(define anvil.pairs-without
+  _ [] -> []
+  Ok? [[_ | E] | Ps] -> (anvil.pairs-without Ok? Ps) where (Ok? E)
+  Ok? [P | Ps] -> [P | (anvil.pairs-without Ok? Ps)])
+
+\\ Call was matched with Subst. What is not pure must have matched only once,
+\\ and may not be moved ahead of something in Call that has effects.
+(define anvil.safe-match?
+  [_ | Args] Subst ->
+    (let Impure (anvil.impure-pairs Subst)
+      (or (empty? Impure)
+          (and (every? (/. P (= 1 (occurrences (hd P) Args))) Impure)
+               (every? (fn anvil.quiet-expr?) Args)))))
+
+\\ Body with each variable bound to its expression. Pairs are in the order in
+\\ which the expressions run.
+(define anvil.bind-in-order
+  Pairs Body -> (anvil.apply-kl-subst Body Pairs)
+    where (anvil.direct? (anvil.impure-pairs Pairs) Body)
+  [[X | E] | Pairs] Body -> (anvil.bind-in-order Pairs (anvil.kl-subst E X Body))
+    where (anvil.sure-expr? E)
+  [[X | E] | Pairs] Body -> [let X E (anvil.bind-in-order Pairs Body)]
+  [] Body -> Body)
+
+\\ They can be written into a call if the order does not matter.
+(define anvil.direct?
+  [] _ -> true
+  Impure [F | Args] ->
+    (and (every? (/. A (or (not (cons? A)) (= (hd A) protect))) Args)
+         (not (anvil.kl-reserved? F))
+         (every? (/. P (= 1 (occurrences (hd P) Args))) Impure)
+         (or (empty? (tl Impure))
+             (every? (/. P (anvil.quiet-expr? (tl P))) Impure)))
+  _ _ -> false)
+
+\\ A law is about numbers, so it may drop arithmetic that would fail on others.
+\\ It may also copy or swap its variables, so what is not pure may match
+\\ only one variable, which is used once on each side.
+(define anvil.rewrite-safely
+  Term [] -> Term
+  Term [[LHS RHS Vars] | Rules] ->
+    (let Subst (anvil.match LHS Term Vars [])
+      (if (or (= Subst fail)
+              (not (anvil.law-applies? LHS RHS (anvil.pairs-without (fn anvil.pure-expr?) Subst))))
+          (anvil.rewrite-safely Term Rules)
+          (anvil.apply-subst RHS Subst))))
+
+(define anvil.law-applies?
+  _ _ [] -> true
+  LHS RHS [[X | _]] -> (and (= 1 (occurrences X LHS)) (= 1 (occurrences X RHS)))
+  _ _ _ -> false)
+
 \\ --- 3. Instance / Renaming Check, Whistle & MSG Generalization ---
 
+\\ Entries are [Call Function Vars], and have the call with its sizes after that
+\\ while it is being specialised. An instance of a call is not smaller than it, and
+\\ nor is a call that it is embedded in, which rules out most of them at once.
 (define anvil.find-fold
+  Call Entries -> (anvil.find-fold-h (anvil.size-if-seen Call Entries) Call Entries))
+
+(define anvil.size-if-seen
   _ [] -> []
-  Call [[AncCall ResFn AncVars] | Rest] ->
-    (let Subst (anvil.match AncCall Call AncVars [])
-      (if (= Subst fail)
-          (anvil.find-fold Call Rest)
-          [ResFn | (map (/. V (anvil.apply-subst V Subst)) AncVars)])))
+  [F | Args] [[[F | _] | _] | _] -> (anvil.annotate-size [F | Args])
+  Call [_ | Rest] -> (anvil.size-if-seen Call Rest))
+
+(define anvil.too-big?
+  [[Size | _]] [Size2 | _] -> (> Size Size2)
+  _ _ -> false)
+
+(define anvil.find-fold-h
+  _ _ [] -> []
+  Sized Call [[AncCall ResFn AncVars | AncSized] | Rest] ->
+    (let Subst (if (or (not (= (hd AncCall) (hd Call))) (anvil.too-big? AncSized Sized))
+                   fail
+                   (anvil.match AncCall Call AncVars []))
+      (if (or (= Subst fail) (not (anvil.safe-match? AncCall Subst)))
+          (anvil.find-fold-h Sized Call Rest)
+          \\ Values can mention the same variables, so name the parameters afresh.
+          (let Fresh (map (/. V [V | (gensym (protect b))]) AncVars)
+               Pairs (map (/. P [(anvil.apply-subst (hd P) Fresh) | (tl P)]) (reverse Subst))
+            (anvil.bind-in-order Pairs [ResFn | (map (fn tl) Fresh)])))))
 
 (define anvil.find-whistle
-  _ [] _ -> []
-  Call [[AncCall ResFn AncVars] | Rest] DynVars ->
+  Call Stack DynVars -> (anvil.find-whistle-h (anvil.size-if-seen Call Stack) Call Stack DynVars))
+
+(define anvil.find-whistle-h
+  _ _ [] _ -> []
+  Sized Call [[AncCall ResFn AncVars AncSized] | Rest] DynVars ->
     (if (and (= (hd Call) (hd AncCall))
-             (anvil.embed? AncCall Call (union AncVars DynVars)))
+             (and (not (anvil.too-big? [AncSized] Sized))
+                  (anvil.embed-sized? AncSized Sized (union AncVars DynVars))))
         [AncCall ResFn AncVars]
-        (anvil.find-whistle Call Rest DynVars)))
+        (anvil.find-whistle-h Sized Call Rest DynVars)))
 
 \\ Most Specific Generalization (MSG) of two terms: keeps identical structure,
 \\ replaces differing subterms with fresh dynamic variables and records bindings.
@@ -241,10 +372,18 @@
 
 \\ --- 4. Supercompiling Driver (1st Futamura Projection + Proved Laws) ---
 
+\\ A list of constants, such as a program. There is nothing to do in it.
+(define anvil.data?
+  [cons A B] Env DynVars -> (and (anvil.data? A Env DynVars) (anvil.data? B Env DynVars))
+  [protect _] _ _ -> true
+  X _ _ -> true  where (anvil.literal? X)
+  X Env DynVars -> (and (symbol? X) (and (not (element? X DynVars)) (empty? (assoc X Env)))))
+
 (define anvil.sc
   0 Expr _ _ _ -> Expr
   _ X Env _ _ -> (anvil.lookup-env X Env) where (symbol? X)
   _ [protect X] _ _ _ -> [protect X]
+  _ [cons A B] Env _ DynVars -> [cons A B]  where (anvil.data? [cons A B] Env DynVars)
 
   Fuel [and A B] Env Stack DynVars ->
     (let DA (anvil.sc Fuel A Env Stack DynVars)
@@ -252,7 +391,7 @@
              (= DA true) (anvil.sc Fuel B Env Stack DynVars)
              true
              (let DB (anvil.sc Fuel B (anvil.propagate-eq DA Env DynVars) Stack DynVars)
-               (cases (and (= DB false) (anvil.pure-expr? DA)) false
+               (cases (and (= DB false) (anvil.sure-test? DA)) false
                       (= DB true) DA
                       true [and DA DB]))))
 
@@ -262,7 +401,7 @@
              (= DA false) (anvil.sc Fuel B Env Stack DynVars)
              true
              (let DB (anvil.sc Fuel B Env Stack DynVars)
-               (cases (and (= DB true) (anvil.pure-expr? DA)) true
+               (cases (and (= DB true) (anvil.sure-test? DA)) true
                       (= DB false) DA
                       true [or DA DB]))))
 
@@ -274,7 +413,7 @@
              (let PosEnv (anvil.propagate-eq DCond Env DynVars)
                   DThen  (anvil.sc Fuel Then PosEnv Stack DynVars)
                   DElse  (anvil.sc Fuel Else Env Stack DynVars)
-               (if (and (= DThen DElse) (anvil.pure-expr? DCond))
+               (if (and (= DThen DElse) (anvil.sure-test? DCond))
                    DThen
                    [if DCond DThen DElse]))))
 
@@ -288,12 +427,12 @@
                (or (not (cons? DVal))
                    (= (hd DVal) protect)
                    (<= (occurrences X Body) 1)))
-          (anvil.sc Fuel (anvil.kl-subst DVal X Body) Env Stack DynVars)
-          (let DBody (anvil.sc Fuel Body Env Stack InnerDyn)
+          (anvil.sc Fuel (anvil.kl-subst DVal X Body) (anvil.forget X Env) Stack DynVars)
+          (let DBody (anvil.sc Fuel Body (anvil.forget X Env) Stack InnerDyn)
             (if (= DBody X) DVal [let X DVal DBody]))))
 
   Fuel [lambda X Body] Env Stack DynVars ->
-    [lambda X (anvil.sc Fuel Body (remove (assoc X Env) Env) Stack (adjoin X DynVars))]
+    [lambda X (anvil.sc Fuel Body (anvil.forget X Env) Stack (adjoin X DynVars))]
 
   Fuel [freeze Body] Env Stack DynVars ->
     [freeze (anvil.sc Fuel Body Env Stack DynVars)]
@@ -306,7 +445,7 @@
     (let DArgs (map (/. A (anvil.sc Fuel A Env Stack DynVars)) Args)
          Folded (anvil.eval-pure [Op | DArgs] DynVars)
          Rewritten (if (cons? Folded)
-                       (anvil.rewrite-root Folded (value anvil.*rules*))
+                       (anvil.apply-laws Folded)
                        Folded)
       (if (not (= Rewritten Folded))
           (anvil.sc (- Fuel 1) Rewritten Env Stack DynVars)
@@ -324,12 +463,16 @@
              (let PosEnv (anvil.propagate-eq DTest Env DynVars)
                   DExpr  (anvil.sc Fuel Expr PosEnv Stack DynVars)
                   DRest  (anvil.sc-cond Fuel Rest Env Stack DynVars)
-               (if (= DExpr DRest) DExpr [if DTest DExpr DRest])))))
+               (if (and (= DExpr DRest) (anvil.sure-test? DTest))
+                   DExpr
+                   [if DTest DExpr DRest])))))
 
 (define anvil.sc-call
   0 Expr _ _ _ -> Expr
   Fuel [F | Args] Env Stack DynVars ->
-    (let FoldHit (anvil.find-fold [F | Args] (append Stack (value anvil.*spec-cache*)))
+    (let FoldHit (if (element? F (value anvil.*unfoldable*))
+                     (anvil.find-fold [F | Args] (append Stack (value anvil.*spec-cache*)))
+                     [])
       (cases
         (cons? FoldHit) FoldHit
 
@@ -346,15 +489,16 @@
                    GenVars (union (map (fn hd) Bindings) DynVars)
                    AlreadySeen (anvil.find-fold GenExpr (append Stack (value anvil.*spec-cache*)))
                 (cases
-                  (cons? AlreadySeen)
-                  (anvil.apply-kl-subst AlreadySeen Bindings)
+                  (and (cons? AlreadySeen) (anvil.safe-match? GenExpr Bindings))
+                  (anvil.bind-in-order Bindings AlreadySeen)
 
                   (and (cons? Bindings)
+                       (anvil.safe-match? GenExpr Bindings)
                        (not (= GenExpr [F | Args]))
                        (anvil.some? (/. A (anvil.has-static? A GenVars)) (tl GenExpr))
                        (= [] (anvil.find-whistle GenExpr Stack GenVars)))
                   (let Spec (anvil.unfold-and-memo (- Fuel 1) F (tl GenExpr) Env Stack GenVars)
-                    (anvil.apply-kl-subst Spec Bindings))
+                    (anvil.bind-in-order Bindings Spec))
 
                   true [F | Args]))
               (anvil.unfold-and-memo Fuel F Args Env Stack DynVars)))
@@ -370,14 +514,15 @@
   [defun F Params Body] Fuel F Args Env Stack DynVars ->
     (if (= (length Params) (length Args))
         (let Call [F | Args]
-             LiveVars (anvil.free-vars Call [] DynVars [])
+             \\ In the order of the call, so that arguments are still run in order.
+             LiveVars (reverse (anvil.free-vars Call [] DynVars []))
              ResFn (gensym (intern (cn (str F) "_spec")))
              FreshParams (map (/. Unused (gensym (protect d))) LiveVars)
              ParamSubst (anvil.zip-alist LiveVars FreshParams)
              GenCall (anvil.apply-kl-subst Call ParamSubst)
              GenArgs (tl GenCall)
              Inlined (anvil.bind-params Params GenArgs Body FreshParams)
-             NewStack [[GenCall ResFn FreshParams] | Stack]
+             NewStack [[GenCall ResFn FreshParams (anvil.annotate-size GenCall)] | Stack]
              SpecBody (anvil.sc (- Fuel 1) Inlined [] NewStack FreshParams)
           (if (= 0 (occurrences ResFn SpecBody))
               \\ Non-recursive specialization: inline directly with zero wrapper overhead!
@@ -604,7 +749,7 @@
   F Params Body Opt1 Opt2 OptBody [[ProfileName AltExpr] | Rest] ->
     (let AltOptBody (if (or (= AltExpr Opt1) (= AltExpr Opt2))
                         OptBody
-                        (anvil.sc (value anvil.*sc-fuel*) AltExpr [] [] Params))
+                        (anvil.sc (anvil.fuel-for AltExpr) AltExpr [] [] Params))
          _ (if (and (not (= AltOptBody OptBody))
                     (not (= AltOptBody Body)))
                (anvil.bundle.record-variant ProfileName [defun F Params AltOptBody])
@@ -612,11 +757,13 @@
       (anvil.record-egraph-variants F Params Body Opt1 Opt2 OptBody Rest)))
 
 (define anvil.optimize-residual
+  [defun F Params Body] -> [defun F Params (anvil.guard-arith Body)]
+    where (= (value anvil.*law-mode*) guard)
   [defun F Params Body] ->
     (let SavedTrace (value anvil.*egraph-trace*)
          SavedAlts (value anvil.*last-egraph-alts*)
          Opt (anvil.egraph-optimize-default Body)
-         Final (if (= Opt Body) Body (anvil.sc (value anvil.*sc-fuel*) Opt [] [] Params))
+         Final (if (= Opt Body) Body (anvil.sc (anvil.fuel-for Opt) Opt [] [] Params))
          _ (set anvil.*egraph-trace* SavedTrace)
          _ (set anvil.*last-egraph-alts* SavedAlts)
       [defun F Params Final])
@@ -633,12 +780,15 @@
          _ (set anvil.*spec-cache* [])
          _ (set anvil.*last-egraph-alts* [])
          _ (anvil.bundle.reset-egraph-trace)
-         Opt1 (anvil.sc (value anvil.*sc-fuel*) Body [] [] Params)
-         Opt2 (anvil.egraph-optimize Opt1)
+         _ (set anvil.*law-notes* [])
+         Guard (= (value anvil.*law-mode*) guard)
+         Opt1 (anvil.sc-laws F Body Params)
+         Opt2 (if Guard (anvil.guard-arith Opt1) (anvil.egraph-optimize Opt1))
+         _ (if (or Guard (= Opt2 Opt1)) skip (anvil.law-note assumed))
          Alts (value anvil.*last-egraph-alts*)
-         OptBody (if (= Opt2 Opt1)
-                     Opt1
-                     (anvil.sc (value anvil.*sc-fuel*) Opt2 [] [] Params))
+         OptBody (if (or Guard (= Opt2 Opt1))
+                     Opt2
+                     (anvil.sc (anvil.fuel-for Opt2) Opt2 [] [] Params))
          _ (anvil.record-egraph-variants F Params Body Opt1 Opt2 OptBody Alts)
          ResDefs (map (fn anvil.optimize-residual) (reverse (value anvil.*residual-defs*)))
          _ (map (fn anvil.install-kl) ResDefs)
@@ -665,6 +815,7 @@
                    (output "[ANVIL] Supercompiled ~A (~A residual helpers)~%"
                            F (length ResDefs)))
                skip)
+         _ (anvil.report-laws F)
       OptBody)
   _ -> skip)
 

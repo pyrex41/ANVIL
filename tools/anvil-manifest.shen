@@ -5,6 +5,7 @@
 (set anvil.*version* "0.3.0")
 (set anvil.*fuzz-log* [])
 (set anvil.*sc-log* [])
+(set anvil.*proof-log* [])
 (set anvil.*profile-log* [])
 (set anvil.*manifest-path* "")
 (set anvil.*profile-mode* false)
@@ -19,6 +20,7 @@
 (define anvil.manifest.reset
   -> (do (set anvil.*fuzz-log* [])
          (set anvil.*sc-log* [])
+         (set anvil.*proof-log* [])
          (set anvil.*profile-log* [])
          (set anvil.*bundle-targets* [])
          (set anvil.*bundle-spec-defs* [])
@@ -51,6 +53,13 @@
 (define anvil.manifest.record-sc
   Fn ResCount Changed ->
     (set anvil.*sc-log* [[Fn ResCount Changed] | (value anvil.*sc-log*)]))
+
+\\ Status is unchanged, proved (Notes are the facts about numbers it assumes),
+\\ proved-calls (the same, for calls with all arguments only) or unproved (Notes
+\\ has the reason).
+(define anvil.manifest.record-proof
+  Fn Status Notes ->
+    (set anvil.*proof-log* [[Fn Status Notes] | (value anvil.*proof-log*)]))
 
 (define anvil.manifest.record-phase
   Phase Ms ->
@@ -323,6 +332,16 @@
                   ", ")
                 "}")))
 
+(define anvil.json-proof-entry
+  [Fn Status Notes] ->
+    (cn "{" (cn (anvil.json-join
+                  [(anvil.json-kv "fn" (anvil.json-str Fn))
+                   (anvil.json-kv "status" (anvil.json-str Status))
+                   (anvil.json-kv (if (= Status unproved) "reason" "assumes")
+                     (anvil.json-array (map (fn anvil.json-str) Notes)))]
+                  ", ")
+                "}")))
+
 (define anvil.json-phase-entry
   [Phase Ms] -> (anvil.json-kv Phase (str Ms)))
 
@@ -424,8 +443,10 @@
                    (cn "  " (anvil.json-kv "fuzz_checks" FuzzJson))
                    (cn "  " (anvil.json-kv "defverified" DefvJson))
                    (cn "  " (anvil.json-kv "verified_laws" LawsJson))
+                   (cn "  " (anvil.json-kv "law_mode" (anvil.json-str (str (value anvil.*law-mode*)))))
                    (cn "  " (anvil.json-kv "egraph_rule_count" (str (length (value anvil.*egraph-rules*)))))
                    (cn "  " (anvil.json-kv "targets" ScJson))
+                   (cn "  " (anvil.json-kv "proofs" (anvil.json-array (map (fn anvil.json-proof-entry) (reverse (value anvil.*proof-log*))))))
                    (cn "  " (anvil.json-kv "profile_ms" ProfJson))]
       (cn "{" (cn NL (cn (anvil.json-join Fields (cn "," NL)) (cn NL (cn "}" NL)))))))
 

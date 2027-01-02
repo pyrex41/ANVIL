@@ -40,7 +40,7 @@
   [X | Xs] Ys -> (and (element? X Ys) (hol.subset? Xs Ys)))
 
 \\ --- Types & Terms ---
-\\ Types: bool | ind | nat | int | rat | real | complex | [fun A B] | [tyvar Name]
+\\ Types: a name such as bool, [fun A B], [tyvar Name], or [Op A1 ... An]
 \\ Terms: [var Name Ty] | [const Name Ty] | [app F X] | [abs Name Ty Body]
 
 (define hol.builtin-consts -> [= @])
@@ -48,13 +48,22 @@
 
 (define hol.ty-tyvars
   [tyvar N] -> [[tyvar N]]
-  [fun A B] -> (hol.union-list (hol.ty-tyvars A) (hol.ty-tyvars B))
+  [_ | Args] -> (hol.tys-tyvars Args)
   _ -> [])
+
+(define hol.tys-tyvars
+  [] -> []
+  [T | Ts] -> (hol.union-list (hol.ty-tyvars T) (hol.tys-tyvars Ts)))
 
 (define hol.ty-base-types
   [tyvar _] -> []
   [fun A B] -> (hol.union-list (hol.ty-base-types A) (hol.ty-base-types B))
+  [Op | Args] -> (hol.union-list [Op] (hol.tys-base-types Args))
   T -> [T])
+
+(define hol.tys-base-types
+  [] -> []
+  [T | Ts] -> (hol.union-list (hol.ty-base-types T) (hol.tys-base-types Ts)))
 
 (define hol.term-tyvars
   [var _ Ty] -> (hol.ty-tyvars Ty)
@@ -125,12 +134,17 @@
   _ [const N Ty] -> [const N Ty]
   Sub [app F X] -> [app (hol.subst-term Sub F) (hol.subst-term Sub X)]
   Sub [abs N Ty B] ->
-    (let Filtered (hol.filter-list (/. P (not (= (hd P) [var N Ty]))) Sub)
+    \\ Keep only what occurs free here, so that the fresh name below, which
+    \\ avoids the free variables of B, cannot be one that is replaced.
+    (let Free (hol.fvars B)
+         Filtered (hol.filter-list (/. P (and (not (= (hd P) [var N Ty]))
+                                              (element? (hd P) Free)))
+                                   Sub)
       (if (empty? Filtered)
           [abs N Ty B]
           (let FreeInRange (hol.subst-range-fvars Filtered)
             (if (element? [var N Ty] FreeInRange)
-                (let N2 (hol.fresh-name N (hol.union-list FreeInRange (hol.fvars B)))
+                (let N2 (hol.fresh-name N (hol.union-list FreeInRange Free))
                      B2 (hol.subst-term [[[var N Ty] [var N2 Ty]]] B)
                   [abs N2 Ty (hol.subst-term Filtered B2)])
                 [abs N Ty (hol.subst-term Filtered B)])))))
@@ -140,6 +154,7 @@
     (let Hit (hol.assoc-pair [tyvar N] Sub)
       (if (empty? Hit) [tyvar N] (hd (tl Hit))))
   Sub [fun A B] -> [fun (hol.subst-type Sub A) (hol.subst-type Sub B)]
+  Sub [Op | Args] -> [Op | (map (/. A (hol.subst-type Sub A)) Args)]
   _ Ty -> Ty)
 
 (define hol.subst-term-ty
@@ -179,6 +194,7 @@
   _ _ _ -> false)
 
 (define hol.alpha-eq?
+  T T -> true
   T1 T2 -> (hol.alpha-eq-env? [] T1 T2))
 
 \\ --- Logic Constant & Formula Builders ---
@@ -194,8 +210,23 @@
           (error "hol.mk-eq: type mismatch"))))
 
 (define hol.dest-eq
-  [app [app [const = _] L] R] -> [L R]
+  [app [app [const = [fun Ty [fun Ty bool]]] L] R] -> [L R]
   Tm -> (error "hol.dest-eq: not an equality: ~S" Tm))
+
+\\ [Type Left Right]. What a theorem says is well typed, so the type that its =
+\\ has is the type of both sides, and need not be worked out again.
+(define hol.eq-parts
+  [app [app [const = [fun Ty [fun Ty bool]]] L] R] -> [Ty L R]
+  Tm -> (error "hol.dest-eq: not an equality: ~S" Tm))
+
+\\ L = R for sides that are known to have the type Ty.
+(define hol.eq-at
+  Ty L R -> [app [app (hol.eq-const Ty) L] R])
+
+\\ From the parts of f = g and x = y, f x = g y.
+(define hol.eq-comb
+  [[fun Ty Res] F G] [Ty X Y] -> (hol.eq-at Res [app F X] [app G Y])
+  [FT | _] [XT | _] -> (error "hol.type-of: ill-typed application ~S to ~S" FT XT))
 
 (define hol.true-tm  -> [const hol-true bool])
 (define hol.false-tm -> [const hol-false bool])
@@ -281,6 +312,8 @@
 
 (define hol.union-hyps
   [] Ys -> Ys
+  Xs [] -> Xs
+  Xs Xs -> Xs
   [X | Xs] Ys ->
     (if (hol.some? (/. Y (hol.alpha-eq? X Y)) Ys)
         (hol.union-hyps Xs Ys)
@@ -310,6 +343,39 @@
   [] -> true
   [X | Xs] -> (and (= (hol.type-of X) bool) (hol.every-bool? Xs)))
 
+\\ --- Definition Dependencies ---
+\\ A definition may mention names that have no definition yet. That is sound only
+\\ while the definitions stay acyclic, so the kernel records what each one uses.
+\\ A node is [const Name] or [type Name]; an entry is [Node Nodes].
+
+(define hol.term-deps
+  Tm -> (append (map (/. N [const N]) (hol.term-consts Tm))
+                (map (/. N [type N]) (hol.term-types Tm))))
+
+\\ Does any node of Todo lead to a node of Goals?
+(define hol.reaches?
+  _ _ [] _ -> false
+  Goals Deps [N | Todo] Seen ->
+    (cases (element? N Goals) true
+           (element? N Seen) (hol.reaches? Goals Deps Todo Seen)
+           true (let Hit (hol.assoc-pair N Deps)
+                  (hol.reaches? Goals Deps
+                                (if (empty? Hit) Todo (append (hd (tl Hit)) Todo))
+                                [N | Seen]))))
+
+\\ Would a definition of N that uses Uses be circular? Not if nothing uses N.
+(define hol.circular?
+  N Deps Uses -> (and (or (element? N Uses) (hol.some? (/. D (element? N (hd (tl D)))) Deps))
+                      (hol.reaches? [N] Deps Uses [])))
+
+(define hol.distinct?
+  [] -> true
+  [X | Xs] -> (and (not (element? X Xs)) (hol.distinct? Xs)))
+
+(define hol.tyvar?
+  [tyvar N] -> (symbol? N)
+  _ -> false)
+
 \\ --- Sealed Trusted Core (Morris 1973 dynamic sealer + lexical state) ---
 \\ Box, NoVal, State, MkThm, and OpenThm are strictly lexical and never exported.
 \\   State[0] = defined constants (pre-seeded with hol.builtin-consts)
@@ -317,6 +383,7 @@
 \\   State[2] = tracked axioms
 \\   State[3] = cached classical logic theorems
 \\   State[4] = kernel reset epoch counter
+\\   State[5] = what each definition depends on
 \\ A theorem value is a zero-argument thunk that deposits [Hyps Concl] into
 \\ the private Box and returns ok (no sentinel token is ever returned or passed
 \\ to untrusted code). Box is always reset to NoVal on both normal and error
@@ -328,16 +395,21 @@
 
 (let Box (absvector 1)
      NoVal (/. X X)
-     State (absvector 5)
+     State (absvector 6)
      _ (address-> Box 0 NoVal)
      _ (address-> State 0 (hol.builtin-consts))
      _ (address-> State 1 (hol.builtin-types))
      _ (address-> State 2 [])
      _ (address-> State 3 [])
      _ (address-> State 4 0)
+     _ (address-> State 5 [])
+     \\ A theorem opens only in the epoch that made it.
      MkThm (/. H C
              (let Pair [H C]
-               (freeze (do (address-> Box 0 Pair) ok))))
+                  Epoch (<-address State 4)
+               (freeze (if (= Epoch (<-address State 4))
+                           (do (address-> Box 0 Pair) ok)
+                           ok))))
      OpenThm (/. Th
                (trap-error
                  (do (address-> Box 0 NoVal)
@@ -365,7 +437,7 @@
                          (error "hol.r-new-def: constant name must be a symbol")
                        (element? Name Defs)
                          (error "hol.r-new-def: constant ~A already defined or built-in" Name)
-                       (element? Name (hol.term-consts Rhs))
+                       (hol.circular? [const Name] (<-address State 5) (hol.term-deps Rhs))
                          (error "hol.r-new-def: circular definition of ~A" Name)
                        (not (empty? (hol.fvars Rhs)))
                          (error "hol.r-new-def: RHS must be a closed term")
@@ -375,17 +447,15 @@
                          (let Ty (hol.type-of Rhs)
                               C [const Name Ty]
                            (do (address-> State 0 [Name | Defs])
+                               (address-> State 5 [[[const Name] (hol.term-deps Rhs)]
+                                                   | (<-address State 5)])
                                (MkThm [] (hol.mk-eq C Rhs)))))))
-     Refl (/. T (MkThm [] (hol.mk-eq T T)))
+     Refl (/. T (MkThm [] (hol.eq-at (hol.type-of T) T T)))
      MkComb (/. Th1 Th2
               (let P1 (OpenThm Th1)
                    P2 (OpenThm Th2)
-                   FG (hol.dest-eq (hd (tl P1)))
-                   XY (hol.dest-eq (hd (tl P2)))
-                   Lhs (hol.mk-app (hd FG) (hd XY))
-                   Rhs (hol.mk-app (hd (tl FG)) (hd (tl XY)))
                 (MkThm (hol.union-hyps (hd P1) (hd P2))
-                       (hol.mk-eq Lhs Rhs))))
+                       (hol.eq-comb (hol.eq-parts (hd (tl P1))) (hol.eq-parts (hd (tl P2)))))))
      EqMp (/. Th1 Th2
             (let P1 (OpenThm Th1)
                  P2 (OpenThm Th2)
@@ -394,9 +464,9 @@
                   (MkThm (hol.union-hyps (hd P1) (hd P2)) (hd (tl PQ)))
                   (error "hol.r-eq-mp: left-hand side does not match"))))
      Sym (/. Th
-           (let LR (hol.dest-eq (hd (tl (OpenThm Th))))
-                S (hd LR)
-                EqC (hol.eq-const (hol.type-of S))
+           (let LR (hol.eq-parts (hd (tl (OpenThm Th))))
+                S (hd (tl LR))
+                EqC (hol.eq-const (hd LR))
                 EqEq (MkComb (Refl EqC) Th)
                 Step (MkComb EqEq (Refl S))
              (EqMp Step (Refl S))))
@@ -478,6 +548,18 @@
                         (do (RecordAxiom select)
                             (LogicPut select-ax Th)
                             Th)))))
+     AxEta (freeze
+             (let Cached (LogicGet eta-ax)
+               (if (not (empty? Cached))
+                   Cached
+                   (let FTy [fun [tyvar tvar-a] [tyvar tvar-b]]
+                        F [var f FTy]
+                        X [var x [tyvar tvar-a]]
+                        Th (MkThm [] (hol.mk-forall f FTy
+                                       (hol.mk-eq [abs x [tyvar tvar-a] [app F X]] F)))
+                     (do (RecordAxiom eta)
+                         (LogicPut eta-ax Th)
+                         Th)))))
      AxInfinity (freeze
                   (let Cached (LogicGet infinity-ax)
                     (if (not (empty? Cached))
@@ -513,6 +595,7 @@
                   (address-> State 1 (hol.builtin-types))
                   (address-> State 2 [])
                   (address-> State 3 [])
+                  (address-> State 5 [])
                   (address-> State 4 (+ (<-address State 4) 1))
                   ok)))
 
@@ -528,11 +611,11 @@
       (/. Th1 Th2
         (let P1 (OpenThm Th1)
              P2 (OpenThm Th2)
-             LR1 (hol.dest-eq (hd (tl P1)))
-             LR2 (hol.dest-eq (hd (tl P2)))
-          (if (hol.alpha-eq? (hd (tl LR1)) (hd LR2))
+             LR1 (hol.eq-parts (hd (tl P1)))
+             LR2 (hol.eq-parts (hd (tl P2)))
+          (if (hol.alpha-eq? (hd (tl (tl LR1))) (hd (tl LR2)))
               (MkThm (hol.union-hyps (hd P1) (hd P2))
-                     (hol.mk-eq (hd LR1) (hd (tl LR2))))
+                     (hol.eq-at (hd LR1) (hd (tl LR1)) (hd (tl (tl LR2)))))
               (error "hol.r-trans: middle terms not alpha-equivalent")))))
 
     \\ 3. MK-COMB: A1 |- f = g, A2 |- x = y  ==>  A1 u A2 |- f x = g y
@@ -549,8 +632,8 @@
                  C (hd (tl P))
               (if (hol.some? (/. A (element? [var N Ty] (hol.fvars A))) H)
                   (error "hol.r-abs: variable free in assumptions")
-                  (let LR (hol.dest-eq C)
-                    (MkThm H (hol.mk-eq [abs N Ty (hd LR)] [abs N Ty (hd (tl LR))])))))
+                  (let LR (hol.eq-parts C)
+                    (MkThm H (hol.eq-at [fun Ty (hd LR)] [abs N Ty (hd (tl LR))] [abs N Ty (hd (tl (tl LR)))])))))
             (error "hol.r-abs: expected variable"))))
 
     \\ 5. BETA: |- (\x. t) x = t
@@ -587,7 +670,7 @@
              H2 (hd P2)
              Q (hd (tl P2))
           (MkThm (hol.union-hyps (hol.remove-hyp Q H1) (hol.remove-hyp P H2))
-                 (hol.mk-eq P Q)))))
+                 (hol.eq-at bool P Q)))))
 
     \\ 9. INST: term substitution across hypotheses and conclusion
     (set hol.*fn-r-inst*
@@ -608,9 +691,10 @@
     \\ Conservative Constant Definition
     (set hol.*fn-r-new-def* NewDef)
 
-    \\ Conservative Type Definition (0-ary user types: closes Cantor exploit)
-    (set hol.*fn-r-new-type-def*
-      (/. TyName AbsName RepName InhabThm
+    \\ Conservative Type Definition. TyVars are the parameters of the new type,
+    \\ and must cover every type variable of the predicate.
+    (set hol.*fn-r-new-type-op*
+      (/. TyName TyVars AbsName RepName InhabThm
         (let Types (<-address State 1)
              Defs (<-address State 0)
              Inhab (OpenThm InhabThm)
@@ -618,6 +702,9 @@
              Concl (hd (tl Inhab))
           (cases (not (and (symbol? TyName) (symbol? AbsName) (symbol? RepName)))
                    (error "hol.r-new-type-def: type, abs, and rep names must be symbols")
+                 (not (and (hol.distinct? TyVars)
+                           (not (hol.some? (/. V (not (hol.tyvar? V))) TyVars))))
+                   (error "hol.r-new-type-def: parameters must be distinct type variables")
                  (element? TyName Types)
                    (error "hol.r-new-type-def: type ~A already defined or built-in" TyName)
                  (element? AbsName Defs)
@@ -635,28 +722,30 @@
                        (let P (hd (tl Concl))
                             Witness (hd (tl (tl Concl)))
                             RepTy (hol.type-of Witness)
-                            PConsts (hol.term-consts P)
-                            PTypes (hol.term-types P)
+                            Deps (hol.term-deps P)
+                            New [[type TyName] [const AbsName] [const RepName]]
+                            NewTy (if (empty? TyVars) TyName [TyName | TyVars])
                          (cases (not (empty? (hol.fvars P)))
                                   (error "hol.r-new-type-def: predicate must be a closed term")
-                                (not (empty? (hol.ty-tyvars RepTy)))
-                                  (error "hol.r-new-type-def: representation type must be monomorphic")
-                                (not (empty? (hol.term-tyvars P)))
-                                  (error "hol.r-new-type-def: predicate must not contain type variables")
-                                (or (element? AbsName PConsts) (element? RepName PConsts))
-                                  (error "hol.r-new-type-def: circular occurrence of abs/rep in predicate")
-                                (or (element? TyName PTypes) (element? TyName (hol.ty-base-types RepTy)))
-                                  (error "hol.r-new-type-def: circular occurrence of type ~A" TyName)
+                                (not (hol.subset? (hol.union-list (hol.term-tyvars P)
+                                                                  (hol.ty-tyvars RepTy))
+                                                  TyVars))
+                                  (error "hol.r-new-type-def: predicate has a type variable that is not a parameter")
+                                (hol.reaches? New (<-address State 5) Deps [])
+                                  (error "hol.r-new-type-def: circular definition of type ~A" TyName)
                                 true
-                                  (let AbsConst [const AbsName [fun RepTy TyName]]
-                                       RepConst [const RepName [fun TyName RepTy]]
-                                       A (hol.mk-var a TyName)
+                                  (let AbsConst [const AbsName [fun RepTy NewTy]]
+                                       RepConst [const RepName [fun NewTy RepTy]]
+                                       A (hol.mk-var a NewTy)
                                        R (hol.mk-var r RepTy)
                                        AbsRep (MkThm [] (hol.mk-eq [app AbsConst [app RepConst A]] A))
                                        RepAbs (MkThm [] (hol.mk-eq [app P R]
                                                                    (hol.mk-eq [app RepConst [app AbsConst R]] R)))
                                     (do (address-> State 1 [TyName | Types])
                                         (address-> State 0 [AbsName RepName | Defs])
+                                        (address-> State 5
+                                          (append (map (/. N [N Deps]) New)
+                                                  (<-address State 5)))
                                         [AbsRep RepAbs]))))
                        (error "hol.r-new-type-def: expected conclusion of form (P witness)"))))))
 
@@ -684,6 +773,7 @@
     (set hol.*fn-def-or* DefOr)
     (set hol.*fn-ax-select* AxSelect)
     (set hol.*fn-ax-infinity* AxInfinity)
+    (set hol.*fn-ax-eta* AxEta)
     (set hol.*fn-init-logic*
       (freeze (do
                 (if (empty? (LogicGet t-def)) (thaw DefTrue) ok)
@@ -721,17 +811,19 @@
 (define hol.r-inst-type Sub Th -> ((value hol.*fn-r-inst-type*) Sub Th))
 
 (define hol.r-new-def Name Rhs -> ((value hol.*fn-r-new-def*) Name Rhs))
+(define hol.r-new-type-op TyName TyVars AbsName RepName InhabThm ->
+  ((value hol.*fn-r-new-type-op*) TyName TyVars AbsName RepName InhabThm))
 (define hol.r-new-type-def TyName AbsName RepName InhabThm ->
-  ((value hol.*fn-r-new-type-def*) TyName AbsName RepName InhabThm))
+  (hol.r-new-type-op TyName [] AbsName RepName InhabThm))
 (define hol.r-new-axiom Name Hyps Concl -> ((value hol.*fn-r-new-axiom*) Name Hyps Concl))
 
 \\ --- Derived Equality Rules ---
 
 (define hol.hol-sym
   Th ->
-    (let LR (hol.dest-eq (hol.thm-concl Th))
-         S (hd LR)
-         EqC (hol.eq-const (hol.type-of S))
+    (let LR (hol.eq-parts (hol.thm-concl Th))
+         S (hd (tl LR))
+         EqC (hol.eq-const (hd LR))
          EqEq (hol.r-mk-comb (hol.r-refl EqC) Th)
          Step (hol.r-mk-comb EqEq (hol.r-refl S))
       (hol.r-eq-mp Step (hol.r-refl S))))
@@ -766,6 +858,11 @@
 (define hol.select-axiom
   -> (let _ (hol.init-logic)
        (thaw (value hol.*fn-ax-select*))))
+
+\\ |- !f. (\x. f x) = f, needed only for extensional equality of functions.
+(define hol.eta-axiom
+  -> (let _ (hol.init-logic)
+       (thaw (value hol.*fn-ax-eta*))))
 
 (define hol.infinity-axiom
   -> (let _ (hol.init-logic)

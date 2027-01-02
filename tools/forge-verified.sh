@@ -9,9 +9,16 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: forge-verified.sh [--shared|--shen0-lib] SOURCE ENTRY OUT BUNDLE_DIR [FN ...]" >&2
+  echo "usage: forge-verified.sh [--assume-laws] [--shared|--shen0-lib] SOURCE ENTRY OUT BUNDLE_DIR [FN ...]" >&2
   exit 2
 }
+
+# Laws are used only behind a check of the inputs, unless --assume-laws comes first.
+LAWS=()
+if [[ $# -ge 1 && "$1" == "--assume-laws" ]]; then
+  LAWS=(--assume-laws)
+  shift
+fi
 
 SHARED=0
 SHEN0_LIB=0
@@ -42,7 +49,7 @@ STLIB="${STLIB:-$JIT_DIR/shen-jit-stlib}"
 mkdir -p "$BUNDLE"
 
 # 1. Emit untrusted bundle (no native binary emitted by ANVIL).
-"$ANVIL_BIN" forge --buri-bundle "$BUNDLE" "$SOURCE" -e "$ENTRY" -o /dev/null "$@"
+"$ANVIL_BIN" forge ${LAWS[@]+"${LAWS[@]}"} --buri-bundle "$BUNDLE" "$SOURCE" -e "$ENTRY" -o /dev/null "$@"
 
 # 2. Proof gate in Buri (abort immediately on any failure).
 make -C "$BURI_DIR" anvil-check ANVIL_BUNDLE="$BUNDLE"

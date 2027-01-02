@@ -588,6 +588,8 @@ def main() -> int:
     ap.add_argument("--prop-trials", type=int, default=50,
                     help="lib/prop.shen differential falsification trials per target (0 disables)")
     ap.add_argument("--prove", action="store_true", help="Also run HOL4 K14 anvil-prove in Buri")
+    ap.add_argument("--assume-laws", action="store_true",
+                    help="Use laws with no check of the inputs, as anvil forge --assume-laws does")
     ap.add_argument("targets", nargs="*")
     args = ap.parse_args()
     if args.prop_trials < 0:
@@ -602,7 +604,7 @@ def main() -> int:
     # 1. Emit primary ANVIL bundle to obtain canonical spec.kl + entry.kl + forged residual.kl.
     base_bundle = args.store / "_base_bundle"
     base_bundle.mkdir(parents=True, exist_ok=True)
-    forge_cmd = [str(anvil_bin), "forge", "--buri-bundle", str(base_bundle),
+    forge_cmd = [str(anvil_bin), "forge", "--no-proofs", *(["--assume-laws"] if args.assume_laws else []), "--buri-bundle", str(base_bundle),
                  str(args.source), "-e", args.entry, "-o", "/dev/null", *args.targets]
     res = subprocess.run(forge_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if res.returncode != 0:
