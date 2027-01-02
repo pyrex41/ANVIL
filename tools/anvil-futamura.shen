@@ -10,6 +10,13 @@
 (set anvil.*residual-defs* [])
 (set anvil.*spec-cache* [])
 (set anvil.*sc-fuel* 256)
+\\ Nested calls that may be unfolded. Code that holds a program needs one or
+\\ more for each instruction, so its size is added.
+(define anvil.fuel-for
+  Expr -> (+ (value anvil.*sc-fuel*) (anvil.code-size Expr)))
+(define anvil.code-size
+  [X | Y] -> (+ (anvil.code-size X) (anvil.code-size Y))
+  _ -> 1)
 (set anvil.*last-egraph-alts* [])
 (set anvil.*bundle-variants* [])
 
@@ -256,24 +263,45 @@
 
 \\ --- 3. Instance / Renaming Check, Whistle & MSG Generalization ---
 
+\\ Entries are [Call Function Vars], and have the call with its sizes after that
+\\ while it is being specialised. An instance of a call is not smaller than it, and
+\\ nor is a call that it is embedded in, which rules out most of them at once.
 (define anvil.find-fold
+  Call Entries -> (anvil.find-fold-h (anvil.size-if-seen Call Entries) Call Entries))
+
+(define anvil.size-if-seen
   _ [] -> []
-  Call [[AncCall ResFn AncVars] | Rest] ->
-    (let Subst (anvil.match AncCall Call AncVars [])
+  [F | Args] [[[F | _] | _] | _] -> (anvil.annotate-size [F | Args])
+  Call [_ | Rest] -> (anvil.size-if-seen Call Rest))
+
+(define anvil.too-big?
+  [[Size | _]] [Size2 | _] -> (> Size Size2)
+  _ _ -> false)
+
+(define anvil.find-fold-h
+  _ _ [] -> []
+  Sized Call [[AncCall ResFn AncVars | AncSized] | Rest] ->
+    (let Subst (if (or (not (= (hd AncCall) (hd Call))) (anvil.too-big? AncSized Sized))
+                   fail
+                   (anvil.match AncCall Call AncVars []))
       (if (or (= Subst fail) (not (anvil.safe-match? AncCall Subst)))
-          (anvil.find-fold Call Rest)
+          (anvil.find-fold-h Sized Call Rest)
           \\ Values can mention the same variables, so name the parameters afresh.
           (let Fresh (map (/. V [V | (gensym (protect b))]) AncVars)
                Pairs (map (/. P [(anvil.apply-subst (hd P) Fresh) | (tl P)]) (reverse Subst))
             (anvil.bind-in-order Pairs [ResFn | (map (fn tl) Fresh)])))))
 
 (define anvil.find-whistle
-  _ [] _ -> []
-  Call [[AncCall ResFn AncVars] | Rest] DynVars ->
+  Call Stack DynVars -> (anvil.find-whistle-h (anvil.size-if-seen Call Stack) Call Stack DynVars))
+
+(define anvil.find-whistle-h
+  _ _ [] _ -> []
+  Sized Call [[AncCall ResFn AncVars AncSized] | Rest] DynVars ->
     (if (and (= (hd Call) (hd AncCall))
-             (anvil.embed? AncCall Call (union AncVars DynVars)))
+             (and (not (anvil.too-big? [AncSized] Sized))
+                  (anvil.embed-sized? AncSized Sized (union AncVars DynVars))))
         [AncCall ResFn AncVars]
-        (anvil.find-whistle Call Rest DynVars)))
+        (anvil.find-whistle-h Sized Call Rest DynVars)))
 
 \\ Most Specific Generalization (MSG) of two terms: keeps identical structure,
 \\ replaces differing subterms with fresh dynamic variables and records bindings.
@@ -344,10 +372,18 @@
 
 \\ --- 4. Supercompiling Driver (1st Futamura Projection + Proved Laws) ---
 
+\\ A list of constants, such as a program. There is nothing to do in it.
+(define anvil.data?
+  [cons A B] Env DynVars -> (and (anvil.data? A Env DynVars) (anvil.data? B Env DynVars))
+  [protect _] _ _ -> true
+  X _ _ -> true  where (anvil.literal? X)
+  X Env DynVars -> (and (symbol? X) (and (not (element? X DynVars)) (empty? (assoc X Env)))))
+
 (define anvil.sc
   0 Expr _ _ _ -> Expr
   _ X Env _ _ -> (anvil.lookup-env X Env) where (symbol? X)
   _ [protect X] _ _ _ -> [protect X]
+  _ [cons A B] Env _ DynVars -> [cons A B]  where (anvil.data? [cons A B] Env DynVars)
 
   Fuel [and A B] Env Stack DynVars ->
     (let DA (anvil.sc Fuel A Env Stack DynVars)
@@ -434,7 +470,9 @@
 (define anvil.sc-call
   0 Expr _ _ _ -> Expr
   Fuel [F | Args] Env Stack DynVars ->
-    (let FoldHit (anvil.find-fold [F | Args] (append Stack (value anvil.*spec-cache*)))
+    (let FoldHit (if (element? F (value anvil.*unfoldable*))
+                     (anvil.find-fold [F | Args] (append Stack (value anvil.*spec-cache*)))
+                     [])
       (cases
         (cons? FoldHit) FoldHit
 
@@ -484,7 +522,7 @@
              GenCall (anvil.apply-kl-subst Call ParamSubst)
              GenArgs (tl GenCall)
              Inlined (anvil.bind-params Params GenArgs Body FreshParams)
-             NewStack [[GenCall ResFn FreshParams] | Stack]
+             NewStack [[GenCall ResFn FreshParams (anvil.annotate-size GenCall)] | Stack]
              SpecBody (anvil.sc (- Fuel 1) Inlined [] NewStack FreshParams)
           (if (= 0 (occurrences ResFn SpecBody))
               \\ Non-recursive specialization: inline directly with zero wrapper overhead!
@@ -711,7 +749,7 @@
   F Params Body Opt1 Opt2 OptBody [[ProfileName AltExpr] | Rest] ->
     (let AltOptBody (if (or (= AltExpr Opt1) (= AltExpr Opt2))
                         OptBody
-                        (anvil.sc (value anvil.*sc-fuel*) AltExpr [] [] Params))
+                        (anvil.sc (anvil.fuel-for AltExpr) AltExpr [] [] Params))
          _ (if (and (not (= AltOptBody OptBody))
                     (not (= AltOptBody Body)))
                (anvil.bundle.record-variant ProfileName [defun F Params AltOptBody])
@@ -725,7 +763,7 @@
     (let SavedTrace (value anvil.*egraph-trace*)
          SavedAlts (value anvil.*last-egraph-alts*)
          Opt (anvil.egraph-optimize-default Body)
-         Final (if (= Opt Body) Body (anvil.sc (value anvil.*sc-fuel*) Opt [] [] Params))
+         Final (if (= Opt Body) Body (anvil.sc (anvil.fuel-for Opt) Opt [] [] Params))
          _ (set anvil.*egraph-trace* SavedTrace)
          _ (set anvil.*last-egraph-alts* SavedAlts)
       [defun F Params Final])
@@ -750,7 +788,7 @@
          Alts (value anvil.*last-egraph-alts*)
          OptBody (if (or Guard (= Opt2 Opt1))
                      Opt2
-                     (anvil.sc (value anvil.*sc-fuel*) Opt2 [] [] Params))
+                     (anvil.sc (anvil.fuel-for Opt2) Opt2 [] [] Params))
          _ (anvil.record-egraph-variants F Params Body Opt1 Opt2 OptBody Alts)
          ResDefs (map (fn anvil.optimize-residual) (reverse (value anvil.*residual-defs*)))
          _ (map (fn anvil.install-kl) ResDefs)

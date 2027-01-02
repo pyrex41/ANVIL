@@ -101,6 +101,8 @@
 \\ |- V = emb L if V is seen to be a proper list, same if it is so already, or fail.
 (define anvil.pf.to-emb
   [app [const emb _] _] -> same
+  [const N Ty] -> (hol.then-conv (anvil.pf.open-name [const N Ty]) (anvil.pf.to-emb (anvil.pf.opened [const N Ty])))
+    where (anvil.pf.named? N)
   [app [const atom _] [const lnil _]] -> (hol.hol-sym (hol.thm emb-nil))
   [app [app [const kcons T] X] R] ->
     (let Th (anvil.pf.to-emb R)
@@ -255,10 +257,6 @@
 
 (define anvil.pf.model-ih
   Th -> [(anvil.pf.bound-vars (hol.thm-concl Th)) (hol.spec-all Th)])
-
-(define anvil.pf.bound-vars
-  [app [const ! _] [abs N Ty B]] -> [[var N Ty] | (anvil.pf.bound-vars B)]
-  _ -> [])
 
 \\ |- Ev = pair (ok (emb L)) s, with L simplified.
 (define anvil.pf.model-run

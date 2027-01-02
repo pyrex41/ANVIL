@@ -43,6 +43,10 @@ the proof fails. The old body is run among the old functions and the new body
 among the new ones. Otherwise `f` could be replaced by a function that only
 calls itself.
 
+In a long program, large pieces of code and data stand under short names during
+the proof, each defined in the kernel. The names are spelled out again in the
+finished theorem, which is then compared with the code that went in.
+
 ## Laws about lists
 
 A law such as `(rev (rev Xs)) = Xs` is used behind a check that `Xs` is a proper
@@ -93,9 +97,14 @@ put together is not proved.
   passed to an unknown function. Such values are compared by their code.
 - **The code uses something the translation leaves out**: numbers that are not
   integers, or a function given too few or too many arguments.
-- **It takes too long.** Time grows with the square of the length of the fixed
-  program. Forty instructions of a small interpreter took 5.5 seconds and 150
-  do not finish in 10.
+- **It takes too long.** Time grows a little faster than the length of the fixed
+  program. On one x86-64 machine, 200 instructions of a stack machine with output
+  and tests took 2.3 seconds, 400 took 4.3 and 800 took 11.7, which is over the
+  default limit. An interpreter that only adds and multiplies took 7.4 seconds for
+  1,000.
+- **What follows a test depends on how it came out.** Such code is gone over once
+  for each result, which can double the work with each test. That is tried only
+  after going over it once has failed, and for 1,000 steps.
 
 ## Files
 
@@ -107,7 +116,7 @@ put together is not proved.
 | `tools/anvil-proof-run.shen` | Runs two bodies side by side |
 | `tools/anvil-proof-lists.shen` | Laws about proper lists |
 | `tools/anvil-proof.shen` | Translates KLambda, proves one function, reports |
-| `tests/forge-proofs.shen`, `tests/list-law-proofs.shen` | Right results are proved and altered ones refused |
+| `tests/forge-proofs.shen`, `tests/list-law-proofs.shen`, `tests/long-proofs.shen` | Right results are proved and altered ones refused |
 
 `make test-proofs` runs the tests. They also check that the assumptions on lists
 can be met, and that the theorems use no axioms but the kernel's three.

@@ -140,9 +140,14 @@
 \\ -------------------- the proof --------------------
 \\ Prove a job: [proved Theorem] or [unproved Reason].
 (define anvil.pf.prove
-  Job -> (trap-error (do (anvil.pf.match-start)
-                         [proved (anvil.pf.theorem Job)])
-                     (/. E [unproved (error-to-string E)])))
+  Job -> (let First (anvil.pf.attempt (freeze (anvil.pf.match-start)) Job)
+            (if (and (= (hd First) unproved) (value anvil.pf.*joined*))
+                (let Second (anvil.pf.attempt (freeze (anvil.pf.match-again)) Job)
+                  (if (= (hd Second) proved) Second First))
+                First)))
+(define anvil.pf.attempt
+  Start Job -> (trap-error (do (thaw Start) [proved (anvil.pf.theorem Job)])
+                           (/. E [unproved (error-to-string E)])))
 
 (define anvil.pf.theorem
   [Name Before After Loops Defs] ->
@@ -151,6 +156,7 @@
          Ps (hd (tl D1))
          _ (if (= Ps (hd (tl D2))) ok (error "its parameters changed"))
          One (= (length Ps) 1)
+         _ (set anvil.pf.*most-calls* (+ 64 (anvil.code-size [D1 D2])))
          Known [D1 | (anvil.pf.kl-known (anvil.pf.without Name Defs))]
          Port [var port (anvil.pf.run-port-type)]
          Fns [var fns (anvil.pf.table-type)]
@@ -198,7 +204,14 @@
                      Rule1 (hol.r-mp Rule Here)
                      Rule2 (hol.r-mp Rule1 (anvil.pf.given Rule1 There))
                   (hol.r-mp Rule2 (anvil.pf.given Rule2 Back))))
-      (anvil.pf.finish Th Known [answer Port Full Apps2 Fns2] [answer Port Full Apps Fns])))
+         New1 (anvil.pf.entry Ps (anvil.pf.exp-term (hd (tl (tl D2)))))
+      (anvil.pf.finish (anvil.pf.spell-out-thm Th) Known
+        [answer Port Full (if One (hol.const-app update [Apps F New1]) Apps) (hol.const-app update [Fns F New1])]
+        [answer Port Full Apps Fns])))
+
+\\ More nested calls than this need a loop. Code that holds a program makes
+\\ calls for each of its instructions.
+(set anvil.pf.*most-calls* 64)
 
 \\ The theorem says that every expression has the same answer in both systems.
 \\ It may assume only how the list primitives work, that the functions in reach
@@ -208,8 +221,8 @@
     (let Goal (hol.fm [! env e s [= (append New [env e s]) (append Old [env e s])]])
          _ (if (hol.alpha-eq? Goal (hol.thm-concl Th)) ok (error "the proof shows something else"))
          _ (if (= (hol.axioms) [eta select infinity]) ok (error "axioms were added: ~A" (hol.axioms)))
-         Said (append (map (/. D (anvil.pf.defined [var fns (anvil.pf.table-type)] D)) Known)
-                      (map (/. D (anvil.pf.defined [var apps (anvil.pf.table-type)] D)) Known))
+         Said (append (map (/. D (anvil.pf.defined-in-full [var fns (anvil.pf.table-type)] D)) Known)
+                      (map (/. D (anvil.pf.defined-in-full [var apps (anvil.pf.table-type)] D)) Known))
       [Th (anvil.pf.number-facts (hol.thm-hyps Th) Said)]))
 
 (define anvil.pf.table-type
@@ -391,7 +404,7 @@
                               (anvil.pf.match-rule open-answer
                                 (append Sys [(hd (hol.args G)) | (append (tl Run2) [S])]) [Solve])
                               (Solve G)))
-         Match (Open (anvil.pf.match-more Env 64))
+         Match (Open (anvil.pf.match-more Env (value anvil.pf.*most-calls*)))
       (cases (= (hd Run) code) (Match Goal)
              (empty? (hd (tl Env))) (anvil.pf.match-rule first-call (append Sys (append (tl Run) [S Y])) [])
              true (anvil.pf.match-rule next-call (append Sys [[var k nat] | (append (tl Run) [S Y])]) [Match]))))
@@ -402,19 +415,22 @@
 (define anvil.pf.split
   1 Th -> [Th]
   N Th -> [(hol.conj-eliml Th) | (anvil.pf.split (- N 1) (hol.conj-elimr Th))])
-(define anvil.pf.zip
-  _ [] _ -> []
-  F [X | Xs] [Y | Ys] -> [(F X Y) | (anvil.pf.zip F Xs Ys)])
 
 \\ --- Terms ---
 (define anvil.pf.exp
-  E -> (hol.tm [: (anvil.pf.name-strings E) exp]))
+  E -> (hd (anvil.pf.exp-short E)))
 
 (define anvil.pf.entry
   Ps B -> (hol.const-app pair [(anvil.pf.str-list Ps) B]))
 
 (define anvil.pf.defined
-  Table [F Ps E] -> (hol.fm [= [Table (anvil.pf.str-tm F)] [some (anvil.pf.entry Ps (anvil.pf.exp E))]]))
+  Table [F Ps E] -> (anvil.pf.defined-as Table F Ps (anvil.pf.exp E)))
+(define anvil.pf.defined-as
+  Table F Ps B -> (hol.fm [= [Table (anvil.pf.str-tm F)] [some (anvil.pf.entry Ps B)]]))
+
+\\ The same with nothing named but strings, as the finished theorem has it.
+(define anvil.pf.defined-in-full
+  Table [F Ps E] -> (anvil.pf.defined-as Table F Ps (anvil.pf.exp-term E)))
 
 \\ -------------------- reporting --------------------
 (define anvil.prove-target

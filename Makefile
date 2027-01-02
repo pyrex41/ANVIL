@@ -9,7 +9,7 @@ ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-mani
 # What `forge` proves its output with: the HOL library, a model of KLambda, and the prover.
 PROOF_TOOLS := $(foreach f,hol-tactics hol-theory hol-inductive hol-datatype hol-data anvil-proof-model anvil-proof-answer anvil-proof-replace anvil-proof-run anvil-proof-lists anvil-proof,tools/$(f).shen)
 
-.PHONY: all deps test test-cli test-anvil test-hol test-hol-datatype test-proofs test-run-proofs test-list-proofs test-image test-properties bench clean
+.PHONY: all deps test test-cli test-anvil test-hol test-hol-datatype test-proofs test-run-proofs test-list-proofs test-long-proofs test-image test-properties bench clean
 all: build/anvil
 
 deps: .deps/ready
@@ -57,11 +57,13 @@ test-hol-datatype: $(DEPS_STAMP)
 	"$(abspath $(STLIB))" eval $(HOL_LIBRARY) -l "$(abspath tests/hol-data.shen)" </dev/null
 	"$(abspath $(STLIB))" eval $(HOL_LIBRARY) -l "$(abspath examples/hol-programs.shen)" </dev/null
 
-test-proofs: test-run-proofs test-list-proofs
+test-proofs: test-run-proofs test-list-proofs test-long-proofs
 test-run-proofs: build/prover
 	$< eval -l examples/futamura.shen -l tests/proof-checks.shen -l tests/forge-proofs.shen </dev/null
 test-list-proofs: build/prover
 	$< eval -e '(anvil.reset-theory)' -e '(anvil.seed-list-laws)' -l tests/proof-checks.shen -l tests/list-law-proofs.shen </dev/null
+test-long-proofs: build/prover
+	$< eval -l tests/proof-checks.shen -l tests/long-proofs.shen </dev/null
 
 test-image: build/prover
 	$(BENCH) --rounds 1

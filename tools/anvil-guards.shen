@@ -172,7 +172,7 @@
                              (map (/. L [(hd L) (hd (tl L)) (hd (tl (tl L)))]) (value anvil.*list-laws*)))))))
 
 (define anvil.sc-top
-  Body Params -> (anvil.sc (value anvil.*sc-fuel*) Body [] [] Params))
+  Body Params -> (anvil.sc (anvil.fuel-for Body) Body [] [] Params))
 
 \\ Parameters that no code in reach binds again, so that a name means the parameter.
 (define anvil.fixed-params

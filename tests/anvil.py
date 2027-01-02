@@ -183,7 +183,8 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
             raise SystemExit(f"missing {marker!r} in auto-geo169-proof.txt")
 
     # 9. Edge-case hardening: reject partial defverified, guard egraph-rule-safe?,
-    #    and specialize a deep 150-instruction static DSL program without running out of fuel.
+    #    and specialize a deep static DSL program of 150 instructions, and of 600, without
+    #    running out of fuel. The short one is proved; the long one reaches a time limit.
     partial_src = work / "partial.shen"
     partial_src.write_text(
         "(defverified only-empty [] -> 0)\n"
@@ -206,25 +207,31 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     )
     run(cli, "verify", egraph_guard_src, cwd=work)
 
-    deep_prog = " ".join(["[add 1]"] * 150)
-    deep_src = work / "deep-dsl.shen"
-    deep_src.write_text(
-        "(anvil.allow-unfold [run-deep])\n"
-        "(define run-deep\n"
-        "  [] Acc -> Acc\n"
-        "  [[add K] | Rest] Acc -> (run-deep Rest (+ Acc K)))\n"
-        f"(define deep-150 X -> (run-deep [{deep_prog}] X))\n"
-        "(define app-main -> (output \"~S~%\" (deep-150 7)))\n"
-    )
-    deep_bin = work / "deep-app"
-    out = run(cli, "forge", "--closed", "--print-kl", "--proof-seconds", "1", deep_src,
-              "-e", "app-main", "-o", deep_bin, "deep-150", cwd=work)
-    deep_kl = next((l for l in out.splitlines() if l.startswith("[ANVIL] KL deep-150:")), "")
-    if ("[ANVIL] Supercompiled deep-150 (0 residual helpers)" not in out
-            or not deep_kl or "run-deep" in deep_kl
-            or "[ANVIL] Not proved: deep-150 (not finished in 1 seconds" not in out):
-        raise SystemExit(f"deep-150 was not fully specialized:\n{out}")
-    deep_src.unlink()
+    for size, seconds, report in (
+            (150, "30", "Proved {}: same results"),
+            (600, "1", "Not proved: {} (not finished in 1 seconds")):
+        name = f"deep-{size}"
+        deep_prog = " ".join(["[add 1]"] * size)
+        deep_src = work / "deep-dsl.shen"
+        deep_src.write_text(
+            "(anvil.allow-unfold [run-deep])\n"
+            "(define run-deep\n"
+            "  [] Acc -> Acc\n"
+            "  [[add K] | Rest] Acc -> (run-deep Rest (+ Acc K)))\n"
+            f"(define {name} X -> (run-deep [{deep_prog}] X))\n"
+            f"(define app-main -> (output \"~S~%\" ({name} 7)))\n"
+        )
+        deep_bin = work / name
+        out = run(cli, "forge", "--closed", "--print-kl", "--proof-seconds", seconds, deep_src,
+                  "-e", "app-main", "-o", deep_bin, name, cwd=work)
+        deep_kl = next((l for l in out.splitlines() if l.startswith(f"[ANVIL] KL {name}:")), "")
+        if (f"[ANVIL] Supercompiled {name} (0 residual helpers)" not in out
+                or not deep_kl or "run-deep" in deep_kl
+                or "[ANVIL] " + report.format(name) not in out):
+            raise SystemExit(f"{name} was not specialized or reported as expected:\n{out}")
+        if run(deep_bin, cwd=work).strip() != str(size + 7):
+            raise SystemExit(f"{name} gives a wrong answer")
+        deep_src.unlink()
 
     # 10. Move 1: Call-graph auto-discovery (zero trailing target names on CLI).
     packet_auto_bin = work / "packet-auto"
@@ -812,8 +819,5 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     fac_out = run(factor_bin, cwd=work).strip()
     if fac_out != "expr=49 comm=49 fold=45":
         raise SystemExit(f"expected factor-app output 'expr=49 comm=49 fold=45', got {fac_out!r}")
-    deep_out = run(deep_bin, cwd=work).strip()
-    if deep_out != "157":
-        raise SystemExit(f"expected deep-app output '157', got {deep_out!r}")
 
 print("ANVIL KBC, prop shrinking, egraph extraction, proof planning, and closed binaries passed")

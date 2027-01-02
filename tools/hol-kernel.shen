@@ -194,6 +194,7 @@
   _ _ _ -> false)
 
 (define hol.alpha-eq?
+  T T -> true
   T1 T2 -> (hol.alpha-eq-env? [] T1 T2))
 
 \\ --- Logic Constant & Formula Builders ---
@@ -211,6 +212,21 @@
 (define hol.dest-eq
   [app [app [const = [fun Ty [fun Ty bool]]] L] R] -> [L R]
   Tm -> (error "hol.dest-eq: not an equality: ~S" Tm))
+
+\\ [Type Left Right]. What a theorem says is well typed, so the type that its =
+\\ has is the type of both sides, and need not be worked out again.
+(define hol.eq-parts
+  [app [app [const = [fun Ty [fun Ty bool]]] L] R] -> [Ty L R]
+  Tm -> (error "hol.dest-eq: not an equality: ~S" Tm))
+
+\\ L = R for sides that are known to have the type Ty.
+(define hol.eq-at
+  Ty L R -> [app [app (hol.eq-const Ty) L] R])
+
+\\ From the parts of f = g and x = y, f x = g y.
+(define hol.eq-comb
+  [[fun Ty Res] F G] [Ty X Y] -> (hol.eq-at Res [app F X] [app G Y])
+  [FT | _] [XT | _] -> (error "hol.type-of: ill-typed application ~S to ~S" FT XT))
 
 (define hol.true-tm  -> [const hol-true bool])
 (define hol.false-tm -> [const hol-false bool])
@@ -296,6 +312,8 @@
 
 (define hol.union-hyps
   [] Ys -> Ys
+  Xs [] -> Xs
+  Xs Xs -> Xs
   [X | Xs] Ys ->
     (if (hol.some? (/. Y (hol.alpha-eq? X Y)) Ys)
         (hol.union-hyps Xs Ys)
@@ -344,6 +362,11 @@
                   (hol.reaches? Goals Deps
                                 (if (empty? Hit) Todo (append (hd (tl Hit)) Todo))
                                 [N | Seen]))))
+
+\\ Would a definition of N that uses Uses be circular? Not if nothing uses N.
+(define hol.circular?
+  N Deps Uses -> (and (or (element? N Uses) (hol.some? (/. D (element? N (hd (tl D)))) Deps))
+                      (hol.reaches? [N] Deps Uses [])))
 
 (define hol.distinct?
   [] -> true
@@ -414,7 +437,7 @@
                          (error "hol.r-new-def: constant name must be a symbol")
                        (element? Name Defs)
                          (error "hol.r-new-def: constant ~A already defined or built-in" Name)
-                       (hol.reaches? [[const Name]] (<-address State 5) (hol.term-deps Rhs) [])
+                       (hol.circular? [const Name] (<-address State 5) (hol.term-deps Rhs))
                          (error "hol.r-new-def: circular definition of ~A" Name)
                        (not (empty? (hol.fvars Rhs)))
                          (error "hol.r-new-def: RHS must be a closed term")
@@ -427,16 +450,12 @@
                                (address-> State 5 [[[const Name] (hol.term-deps Rhs)]
                                                    | (<-address State 5)])
                                (MkThm [] (hol.mk-eq C Rhs)))))))
-     Refl (/. T (MkThm [] (hol.mk-eq T T)))
+     Refl (/. T (MkThm [] (hol.eq-at (hol.type-of T) T T)))
      MkComb (/. Th1 Th2
               (let P1 (OpenThm Th1)
                    P2 (OpenThm Th2)
-                   FG (hol.dest-eq (hd (tl P1)))
-                   XY (hol.dest-eq (hd (tl P2)))
-                   Lhs (hol.mk-app (hd FG) (hd XY))
-                   Rhs (hol.mk-app (hd (tl FG)) (hd (tl XY)))
                 (MkThm (hol.union-hyps (hd P1) (hd P2))
-                       (hol.mk-eq Lhs Rhs))))
+                       (hol.eq-comb (hol.eq-parts (hd (tl P1))) (hol.eq-parts (hd (tl P2)))))))
      EqMp (/. Th1 Th2
             (let P1 (OpenThm Th1)
                  P2 (OpenThm Th2)
@@ -445,9 +464,9 @@
                   (MkThm (hol.union-hyps (hd P1) (hd P2)) (hd (tl PQ)))
                   (error "hol.r-eq-mp: left-hand side does not match"))))
      Sym (/. Th
-           (let LR (hol.dest-eq (hd (tl (OpenThm Th))))
-                S (hd LR)
-                EqC (hol.eq-const (hol.type-of S))
+           (let LR (hol.eq-parts (hd (tl (OpenThm Th))))
+                S (hd (tl LR))
+                EqC (hol.eq-const (hd LR))
                 EqEq (MkComb (Refl EqC) Th)
                 Step (MkComb EqEq (Refl S))
              (EqMp Step (Refl S))))
@@ -592,11 +611,11 @@
       (/. Th1 Th2
         (let P1 (OpenThm Th1)
              P2 (OpenThm Th2)
-             LR1 (hol.dest-eq (hd (tl P1)))
-             LR2 (hol.dest-eq (hd (tl P2)))
-          (if (hol.alpha-eq? (hd (tl LR1)) (hd LR2))
+             LR1 (hol.eq-parts (hd (tl P1)))
+             LR2 (hol.eq-parts (hd (tl P2)))
+          (if (hol.alpha-eq? (hd (tl (tl LR1))) (hd (tl LR2)))
               (MkThm (hol.union-hyps (hd P1) (hd P2))
-                     (hol.mk-eq (hd LR1) (hd (tl LR2))))
+                     (hol.eq-at (hd LR1) (hd (tl LR1)) (hd (tl (tl LR2)))))
               (error "hol.r-trans: middle terms not alpha-equivalent")))))
 
     \\ 3. MK-COMB: A1 |- f = g, A2 |- x = y  ==>  A1 u A2 |- f x = g y
@@ -613,8 +632,8 @@
                  C (hd (tl P))
               (if (hol.some? (/. A (element? [var N Ty] (hol.fvars A))) H)
                   (error "hol.r-abs: variable free in assumptions")
-                  (let LR (hol.dest-eq C)
-                    (MkThm H (hol.mk-eq [abs N Ty (hd LR)] [abs N Ty (hd (tl LR))])))))
+                  (let LR (hol.eq-parts C)
+                    (MkThm H (hol.eq-at [fun Ty (hd LR)] [abs N Ty (hd (tl LR))] [abs N Ty (hd (tl (tl LR)))])))))
             (error "hol.r-abs: expected variable"))))
 
     \\ 5. BETA: |- (\x. t) x = t
@@ -651,7 +670,7 @@
              H2 (hd P2)
              Q (hd (tl P2))
           (MkThm (hol.union-hyps (hol.remove-hyp Q H1) (hol.remove-hyp P H2))
-                 (hol.mk-eq P Q)))))
+                 (hol.eq-at bool P Q)))))
 
     \\ 9. INST: term substitution across hypotheses and conclusion
     (set hol.*fn-r-inst*
@@ -802,9 +821,9 @@
 
 (define hol.hol-sym
   Th ->
-    (let LR (hol.dest-eq (hol.thm-concl Th))
-         S (hd LR)
-         EqC (hol.eq-const (hol.type-of S))
+    (let LR (hol.eq-parts (hol.thm-concl Th))
+         S (hd (tl LR))
+         EqC (hol.eq-const (hd LR))
          EqEq (hol.r-mk-comb (hol.r-refl EqC) Th)
          Step (hol.r-mk-comb EqEq (hol.r-refl S))
       (hol.r-eq-mp Step (hol.r-refl S))))

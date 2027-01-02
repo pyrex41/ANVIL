@@ -59,6 +59,96 @@
   Key1 Key2 Make -> (trap-error (get Key1 Key2)
                                 (/. E (put Key1 Key2 (thaw Make)))))
 
+\\ -------------------- names for long code and data --------------------
+\\ A long program is a list, and code made from it is as long. Every step of a
+\\ proof goes over the terms it is about, so their parts get names: constants,
+\\ such as $code.7, each defined as a term of at most a few dozen parts, which
+\\ has the names of its own parts. The same part always gets the same name.
+\\ Once the proof is done, the names are spelled out.
+
+(set anvil.pf.*names* 0)
+(set anvil.pf.*name-from* 30)
+
+(define anvil.pf.named?
+  N -> (trap-error (do (get N anvil.pf.part) true) (/. E false)))
+
+\\ The constant for a part, which is made up of constants.
+(define anvil.pf.name-of
+  Prefix Tm -> (anvil.pf.recall Tm anvil.pf.name
+                 (freeze (let N (concat Prefix (set anvil.pf.*names* (+ 1 (value anvil.pf.*names*))))
+                              Th (hol.def N Tm)
+                              _ (put N anvil.pf.part Th)
+                           [const N (hol.const-type N)]))))
+
+(define anvil.pf.opened
+  [const N Ty] -> (if (anvil.pf.named? N) (hol.rhs (get N anvil.pf.part)) [const N Ty])
+  Tm -> Tm)
+
+\\ |- N = what it is the name of, or same.
+(define anvil.pf.open-name
+  [const N _] -> (if (anvil.pf.named? N) (get N anvil.pf.part) same)
+  _ -> same)
+
+\\ Open the arguments that are names, and those in a list of arguments.
+(define anvil.pf.open-args
+  [app F X] -> (hol.comb (anvil.pf.open-args F) (anvil.pf.open-arg X) F X)
+  _ -> same)
+(define anvil.pf.open-arg
+  [app [app [const cons Ty] X] Xs] ->
+    (hol.comb (hol.comb same (anvil.pf.open-name X) [const cons Ty] X) (anvil.pf.open-arg Xs)
+              [app [const cons Ty] X] Xs)
+  Tm -> (anvil.pf.open-name Tm))
+
+\\ |- Tm = the same with every name spelled out, or same.
+(define anvil.pf.spell-out
+  [const N _] -> (if (anvil.pf.named? N)
+                     (anvil.pf.recall N anvil.pf.full
+                       (freeze (let Th (get N anvil.pf.part)
+                                 (hol.then-conv Th (anvil.pf.spell-out (hol.rhs Th))))))
+                     same)
+  [app F X] -> (hol.comb (anvil.pf.spell-out F) (anvil.pf.spell-out X) F X)
+  [abs N Ty B] -> (let Th (anvil.pf.spell-out B)
+                    (if (= Th same) same (hol.r-abs [var N Ty] Th)))
+  _ -> same)
+
+(define anvil.pf.spell-out-thm
+  Th -> (let Th1 (hol.foldl (fn anvil.pf.spell-out-hyp) Th (hol.thm-hyps Th))
+             Eq (anvil.pf.spell-out (hol.thm-concl Th1))
+          (if (= Eq same) Th1 (hol.r-eq-mp Eq Th1))))
+(define anvil.pf.spell-out-hyp
+  Th H -> (let Eq (anvil.pf.spell-out H)
+            (if (= Eq same)
+                Th
+                (hol.r-mp (hol.r-disch H Th) (hol.r-eq-mp (hol.hol-sym Eq) (hol.r-assume (hol.rhs Eq)))))))
+
+\\ The term for code written as lists with strings.
+(define anvil.pf.exp-term
+  S -> (anvil.pf.str-tm S)  where (string? S)
+  [C | Args] -> (hol.foldl (/. F A [app F (anvil.pf.exp-term A)]) (anvil.pf.exp-term C) Args)
+  true -> (hol.true-tm)
+  false -> (hol.false-tm)
+  C -> [const C (hol.const-type C)])
+
+\\ The same with names for its long parts, as [Term Size].
+(define anvil.pf.exp-short
+  [C | Args] -> (hol.foldl (fn anvil.pf.exp-add) [(anvil.pf.exp-term C) 1] Args)
+  X -> [(anvil.pf.exp-term X) 1])
+(define anvil.pf.exp-add
+  [F N] A -> (let Short (anvil.pf.exp-short A)
+                  Long (> (hd (tl Short)) (value anvil.pf.*name-from*))
+               [[app F (if Long (anvil.pf.name-of $code. (hd Short)) (hd Short))]
+                (+ N (if Long 1 (hd (tl Short))))]))
+
+\\ Name a long value made of constants, whose parts are named already.
+(define anvil.pf.fold-value
+  Tm -> (if (> (anvil.pf.value-size Tm) (value anvil.pf.*name-from*))
+            (hol.hol-sym (anvil.pf.open-name (anvil.pf.name-of $data. Tm)))
+            same))
+(define anvil.pf.value-size
+  [app F X] -> (+ (anvil.pf.value-size F) (anvil.pf.value-size X))
+  _ -> 1)
+
+
 (define anvil.pf.str-of
   [const N _] -> (get N anvil.pf.string))
 
@@ -223,7 +313,14 @@
                                       then-then go-end below-none below-some reads.eqs])
                                 Facts)))
 
+\\ A step at the root. If there is none, open the names among the arguments.
 (define anvil.pf.run-root
+  SS Tm -> (let Th (anvil.pf.run-root-h SS Tm)
+                Open (if (= Th same) (anvil.pf.open-args Tm) same)
+                Th2 (if (= Open same) same (anvil.pf.run-root-h SS (hol.rhs Open)))
+             (if (= Th2 same) Th (hol.then-conv Open Th2))))
+
+(define anvil.pf.run-root-h
   SS Tm -> (let Th (anvil.pf.run-known Tm) (if (= Th same) (hol.simp-root SS Tm) Th)))
 
 (define anvil.pf.run-known
@@ -275,7 +372,10 @@
 (define anvil.pf.run-port-type
   -> [fun string [fun [list val] [fun [tyvar 'a] [prod [res val] [tyvar 'a]]]]])
 
+\\ A sum that overflows is left for the program to do, as in the specialiser.
 (define anvil.pf.run-compute
+  Op X Y -> (trap-error (anvil.pf.run-compute-h Op X Y) (/. E none)))
+(define anvil.pf.run-compute-h
   "+" X Y -> (+ X Y)
   "-" X Y -> (- X Y)
   "*" X Y -> (* X Y)
@@ -287,7 +387,8 @@
 
 \\ --- Full simplification, for values, states and environments ---
 (define anvil.pf.run-full
-  _ Tm -> same  where (anvil.pf.literal? Tm)
+  _ Tm -> (anvil.pf.fold-value Tm)  where (anvil.pf.literal? Tm)
+  _ Tm -> same  where (anvil.pf.plain? Tm)
   SS Tm -> (let Th1 (anvil.pf.run-parts SS Tm)
                 Tm1 (hol.after Th1 Tm)
                 Th2 (anvil.pf.run-root SS Tm1)
@@ -298,7 +399,24 @@
 \\ Lists of literals need no simplifying. A specialised program is one.
 (define anvil.pf.literal?
   [app [app [const kcons _] A] B] -> (and (anvil.pf.literal? A) (anvil.pf.literal? B))
-  [app [const atom _] _] -> true
+  [app [const atom _] [const _ _]] -> true
+  [app [const atom _] [app [const _ _] [const _ _]]] -> true
+  [const N _] -> (anvil.pf.named? N)
+  _ -> false)
+
+\\ Nothing to do in a term of constructors, variables and names. A list of
+\\ literals may need a name.
+(define anvil.pf.plain?
+  [app [app [const kcons _] A] B] ->
+    (and (anvil.pf.plain? A) (and (anvil.pf.plain? B) (not (and (anvil.pf.literal? A) (anvil.pf.literal? B)))))
+  [app F X] -> (and (anvil.pf.plain? X) (anvil.pf.plain-head? F))
+  [var _ _] -> true
+  Tm -> (anvil.pf.plain-head? Tm))
+(define anvil.pf.plain-head?
+  [app F X] -> (and (anvil.pf.plain? X) (anvil.pf.plain-head? F))
+  [const N _] -> (or (element? N [with empty-env atom lnil lnum lstr lbool lsym ok err cons nil kcons pair some none
+                                  clo frz exn opaque hol-true hol-false])
+                     (or (anvil.pf.str-known? N) (anvil.pf.named? N)))
   _ -> false)
 
 (define anvil.pf.run-parts
@@ -311,7 +429,8 @@
 \\ decides what happens next. So code that is not reached is left alone.
 (define anvil.pf.run-steps
   _ Tm -> same  where (and (value anvil.pf.*pause*) (anvil.pf.pause? Tm))
-  SS Tm -> (let Before (anvil.pf.run-look SS Tm (anvil.pf.run-first (hol.head Tm)))
+  SS Tm -> (let Before0 (if (element? (hol.head-name Tm) [ev evs]) (anvil.pf.quick-go SS Tm) same)
+                Before (if (= Before0 same) (anvil.pf.run-look SS Tm (anvil.pf.run-first (hol.head Tm))) Before0)
                 Th (if (= Before same) (anvil.pf.run-root SS Tm) Before)
                 Th2 (if (= Th same) (anvil.pf.run-look SS Tm (anvil.pf.run-needs (hol.head Tm))) Th)
              (if (= Th2 same) same (hol.then-conv Th2 (anvil.pf.run-steps SS (hol.rhs Th2))))))
@@ -324,7 +443,7 @@
   [app [app [app [app [const ev _] _] _] _] _] -> false
   [app [app [app Ev E] _] _] ->
     (and (= (hol.head-name Ev) ev) (= (length (hol.args Ev)) 5)
-         (element? (hol.head-name E) [prim call appl thaw ifte bind trap set]))
+         (element? (hol.head-name (anvil.pf.opened E)) [prim call appl thaw ifte bind trap set]))
   _ -> false)
 
 (define anvil.pf.run-to-code
@@ -378,6 +497,11 @@
 (hol.theorem more-choose
   [! v s x y x2 y2 [==> [more x x2] [more y y2] [more [choose v x y s] [choose v x2 y2 s]]]]
   [(hol.simp [choose]) (hol.chain [branch-more])])
+(hol.theorem choose-then-more
+  [! v s x y f x2 y2 g
+    [==> [more x x2] [more y y2] [! v s [more [f v s] [g v s]]]
+         [more [choose v [then x f] [then y f] s] [choose v [then x2 g] [then y2 g] s]]]]
+  [(hol.intros [v s x y f x2 y2 g h1 h2 h3]) (hol.chain [more-choose then-more])])
 (hol.theorem then-ret [! m [= m [then m [lam v s1 [pair [ok v] s1]]]]]
   [(hol.intros [m]) (hol.cases-on m) (hol.simp []) (hol.cases-on x) (hol.simp [])])
 (hol.theorem ret-go [! r s [= [pair r s] [go r s [lam v s1 [pair [ok v] s1]]]]]
@@ -448,12 +572,431 @@
   [! p [==> [p 0] [! k [==> [p k] [p [suc k]]]] [! k [p k]]]]
   [(hol.intros [p z st]) (fn hol.induct) (hol.chain [])])
 
+\\ -------------------- code whose result is known --------------------
+\\ A run of an original spends most of its steps on tests and parts of known
+\\ data, such as (= add-const (hd (hd Program))). These rules do each in one step.
+(hol.theorem quick-quote
+  [! port full apps fns d l env s [= [ev port full apps fns d [quote l] env s] [pair [ok [atom l]] s]]]
+  [(hol.simp [])])
+(hol.theorem quick-local
+  [! port full apps fns d x env s v
+    [==> [= [lookup x env] [some v]] [= [ev port full apps fns d [local x] env s] [pair [ok v] s]]]]
+  [(hol.intros [port full apps fns d x env s v h]) (hol.simp [])])
+(hol.theorem quick-prim
+  [! port full apps fns d p a env s v r
+    [==> [= [ev port full apps fns d a env s] [pair [ok v] s]]
+         [! w [= [port p [cons v nil] w] [pair [ok r] w]]]
+         [= [ev port full apps fns d [prim p [exps-cons a no-exps]] env s] [pair [ok r] s]]]]
+  [(hol.intros [port full apps fns d p a env s v r h1 h2]) (hol.simp [])])
+(hol.theorem quick-prim-2
+  [! port full apps fns d p a b env s v u r
+    [==> [= [ev port full apps fns d a env s] [pair [ok v] s]]
+         [= [ev port full apps fns d b env s] [pair [ok u] s]]
+         [! w [= [port p [cons v [cons u nil]] w] [pair [ok r] w]]]
+         [= [ev port full apps fns d [prim p [exps-cons a [exps-cons b no-exps]]] env s] [pair [ok r] s]]]]
+  [(hol.intros [port full apps fns d p a b env s v u r h1 h2 h3]) (hol.simp [])])
+(hol.theorem quick-if-true
+  [! port full apps fns d a b c env s
+    [==> [= [ev port full apps fns d a env s] [pair [ok [atom [lbool true]]] s]]
+         [= [ev port full apps fns d [ifte a b c] env s] [ev port full apps fns d b env s]]]]
+  [(hol.intros [port full apps fns d a b c env s h]) (hol.simp [])])
+(hol.theorem quick-if-false
+  [! port full apps fns d a b c env s
+    [==> [= [ev port full apps fns d a env s] [pair [ok [atom [lbool false]]] s]]
+         [= [ev port full apps fns d [ifte a b c] env s] [ev port full apps fns d c env s]]]]
+  [(hol.intros [port full apps fns d a b c env s h]) (hol.simp [])])
+(hol.theorem quick-bind
+  [! port full apps fns d x a b env s v
+    [==> [= [ev port full apps fns d a env s] [pair [ok v] s]]
+         [= [ev port full apps fns d [bind x a b] env s] [ev port full apps fns d b [with x v env] s]]]]
+  [(hol.intros [port full apps fns d x a b env s v h]) (hol.simp [])])
+(hol.theorem quick-lambda
+  [! port full apps fns d x b env s [= [ev port full apps fns d [lambda x b] env s] [pair [ok [clo env x b]] s]]]
+  [(hol.simp [])])
+(hol.theorem quick-freeze
+  [! port full apps fns d b env s [= [ev port full apps fns d [freeze b] env s] [pair [ok [frz env b]] s]]]
+  [(hol.simp [])])
+\\ A primitive whose result is not known, on values that are, and the arguments
+\\ of a call.
+(hol.theorem known-args
+  [! port full apps fns d p es env s vs
+    [==> [= [evs port full apps fns d es env s] [pair [ok vs] s]]
+         [= [ev port full apps fns d [prim p es] env s]
+            [pair [fst [port p vs [snd s]]] [pair [fst s] [snd [port p vs [snd s]]]]]]]]
+  [(hol.intros [port full apps fns d p es env s vs h]) (hol.simp [])])
+(hol.theorem known-call
+  [! port full apps fns d f es env s vs
+    [==> [= [evs port full apps fns d es env s] [pair [ok vs] s]]
+         [= [ev port full apps fns d [call f es] env s] [enter d [fns f] vs s]]]]
+  [(hol.intros [port full apps fns d f es env s vs h]) (hol.simp [])])
+(hol.theorem evs-none
+  [! port full apps fns d env s [= [evs port full apps fns d no-exps env s] [pair [ok nil] s]]]
+  [(hol.simp [])])
+(hol.theorem evs-one
+  [! port full apps fns d e es env s v vs
+    [==> [= [ev port full apps fns d e env s] [pair [ok v] s]]
+         [= [evs port full apps fns d es env s] [pair [ok vs] s]]
+         [= [evs port full apps fns d [exps-cons e es] env s] [pair [ok [cons v vs]] s]]]]
+  [(hol.intros [port full apps fns d e es env s v vs h1 h2]) (hol.simp [])])
+(hol.theorem evs-first
+  [! port full apps fns d e es env s v
+    [==> [= [ev port full apps fns d e env s] [pair [ok v] s]]
+         [= [evs port full apps fns d [exps-cons e es] env s]
+            [then [evs port full apps fns d es env s] [lam vs s2 [pair [ok [cons v vs]] s2]]]]]]
+  [(hol.intros [port full apps fns d e es env s v h]) (hol.simp [])])
+(hol.theorem lookup-here [! x v env [= [lookup x [with x v env]] [some v]]] [(hol.simp [])])
+(hol.theorem lookup-there
+  [! x y v env r [==> [= [= x y] false] [= [lookup x env] r] [= [lookup x [with y v env]] r]]]
+  [(hol.intros [x y v env r h1 h2]) (hol.simp [])])
+
+\\ A rule with its variables free and its premises as assumptions, so that a use
+\\ takes one substitution and two steps for each premise: [Vars Theorem].
+(define anvil.pf.quick-rule
+  Name -> (let Th (hol.spec-all (hol.thm Name))
+            [(anvil.pf.bound-vars (hol.thm-concl (hol.thm Name))) (anvil.pf.undisch Th (hol.thm-concl Th))]))
+(define anvil.pf.undisch
+  Th [app [app [const ==> _] A] B] -> (anvil.pf.undisch (hol.r-mp Th (hol.r-assume A)) B)
+  Th _ -> Th)
+(define anvil.pf.bound-vars
+  [app [const ! _] [abs N Ty B]] -> [[var N Ty] | (anvil.pf.bound-vars B)]
+  _ -> [])
+
+(define anvil.pf.quick-use
+  [Vs Th] Tms Ths -> (hol.foldl (/. T A (hol.cut A T)) (hol.r-inst (anvil.pf.quick-sub Vs Tms) Th) Ths))
+(define anvil.pf.quick-sub
+  [] [] -> []
+  [V | Vs] [V | Ts] -> (anvil.pf.quick-sub Vs Ts)
+  [V | Vs] [T | Ts] -> [[V T] | (anvil.pf.quick-sub Vs Ts)])
+
+(set anvil.pf.*quick* (map (/. N [N (anvil.pf.quick-rule N)])
+  [quick-quote quick-local quick-prim quick-prim-2 quick-if-true quick-if-false quick-bind quick-lambda quick-freeze
+   known-args known-call evs-none evs-one evs-first lookup-here lookup-there]))
+(define anvil.pf.quick-by
+  Name Tms Ths -> (anvil.pf.quick-use (hd (tl (assoc Name (value anvil.pf.*quick*)))) Tms Ths))
+
+\\ Take a run of code as far as it goes with known results: |- M = M2, or same.
+(define anvil.pf.quick
+  SS M -> (let Th (anvil.pf.quick-step SS M (hol.args M))
+            (if (= Th same) same (hol.then-conv Th (anvil.pf.quick SS (hol.rhs Th))))))
+
+(define anvil.pf.quick-step
+  SS M [Port Full Apps Fns D E Env St] ->
+    (let Open (anvil.pf.open-name E)
+      (if (= Open same)
+          (anvil.pf.quick-code SS [Port Full Apps Fns D] Env St (hol.head-name E) (hol.args E))
+          (anvil.pf.quick-open Open M)))
+  _ _ _ -> same)
+
+(define anvil.pf.quick-open
+  Open [app [app [app Ev E] Env] St] ->
+    (hol.comb (hol.comb (hol.comb same Open Ev E) same [app Ev E] Env) same [app [app Ev E] Env] St))
+
+(define anvil.pf.quick-code
+  _ Sys Env St quote [L] -> (anvil.pf.quick-by quick-quote (append Sys [L Env St]) [])
+  _ Sys Env St local [X] ->
+    (let Th (anvil.pf.quick-lookup X Env)
+      (if (= Th none) same (anvil.pf.quick-by quick-local (append Sys [X Env St (hd (hol.args (hol.rhs Th)))]) [Th])))
+  SS Sys Env St prim [P Es] -> (anvil.pf.quick-prim SS Sys Env St P (anvil.pf.exps-list Es))
+  SS Sys Env St ifte [A B C] ->
+    (let Th (anvil.pf.quick-value SS Sys A Env St)
+         V (if (= Th none) none (anvil.pf.value-in Th))
+      (cases (= V [app [const atom [fun lit val]] [app [const lbool [fun bool lit]] (hol.true-tm)]])
+             (anvil.pf.quick-by quick-if-true (append Sys [A B C Env St]) [Th])
+             (= V [app [const atom [fun lit val]] [app [const lbool [fun bool lit]] (hol.false-tm)]])
+             (anvil.pf.quick-by quick-if-false (append Sys [A B C Env St]) [Th])
+             true same))
+  SS Sys Env St bind [X A B] ->
+    (let Th (anvil.pf.quick-value SS Sys A Env St)
+      (if (= Th none) same (anvil.pf.quick-by quick-bind (append Sys [X A B Env St (anvil.pf.value-in Th)]) [Th])))
+  _ Sys Env St lambda [X B] -> (anvil.pf.quick-by quick-lambda (append Sys [X B Env St]) [])
+  _ Sys Env St freeze [B] -> (anvil.pf.quick-by quick-freeze (append Sys [B Env St]) [])
+  _ _ _ _ _ _ -> same)
+
+\\ |- ev ... E Env St = pair (ok v) St, or none.
+(define anvil.pf.quick-value
+  SS Sys E Env St -> (let M (hol.foldl (/. F A [app F A]) (anvil.pf.ev-const) (append Sys [E Env St]))
+                          Th (anvil.pf.quick SS M)
+                       (if (= Th same) none (anvil.pf.quick-ok Th (hol.rhs Th)))))
+(define anvil.pf.quick-ok
+  Th [app [app [const pair _] [app [const ok _] _]] _] -> Th
+  _ _ -> none)
+(define anvil.pf.value-in
+  Th -> (hd (hol.args (hd (hol.args (hol.rhs Th))))))
+
+(define anvil.pf.ev-const
+  -> (hol.head (hol.lhs (hd (tl (hd (tl (assoc quick-quote (value anvil.pf.*quick*)))))))))
+
+(define anvil.pf.exps-list
+  [app [app [const exps-cons _] E] Es] -> [E | (anvil.pf.exps-list Es)]
+  [const no-exps _] -> []
+  _ -> none)
+
+(define anvil.pf.quick-prim
+  SS Sys Env St P [A] ->
+    (let ThA (anvil.pf.quick-value SS Sys A Env St)
+         V (if (= ThA none) none (anvil.pf.value-in ThA))
+         ThP (if (= V none) none (anvil.pf.quick-port SS (hd Sys) P [V]))
+      (if (= ThP none)
+          same
+          (anvil.pf.quick-by quick-prim (append Sys [P A Env St V (anvil.pf.port-value ThP)]) [ThA ThP])))
+  SS Sys Env St P [A B] ->
+    (let ThA (anvil.pf.quick-value SS Sys A Env St)
+         ThB (if (= ThA none) none (anvil.pf.quick-value SS Sys B Env St))
+         V (if (= ThB none) none (anvil.pf.value-in ThA))
+         U (if (= ThB none) none (anvil.pf.value-in ThB))
+         ThP (if (= ThB none) none (anvil.pf.quick-port SS (hd Sys) P [V U]))
+      (if (= ThP none)
+          same
+          (anvil.pf.quick-by quick-prim-2 (append Sys [P A B Env St V U (anvil.pf.port-value ThP)]) [ThA ThB ThP])))
+  _ _ _ _ _ _ -> same)
+
+\\ |- evs ... Es Env St = pair (ok vs) St, or none.
+(define anvil.pf.quick-values
+  SS Sys Es Env St ->
+    (let Open (anvil.pf.open-name Es)
+      (if (= Open same)
+          (anvil.pf.quick-values-h SS Sys Es Env St)
+          (let Th (anvil.pf.quick-values-h SS Sys (hol.rhs Open) Env St)
+            (if (= Th none)
+                none
+                (hol.then-conv
+                  (anvil.pf.quick-open Open
+                    (hol.foldl (/. F A [app F A]) (anvil.pf.evs-const) (append Sys [Es Env St])))
+                  Th))))))
+(define anvil.pf.quick-values-h
+  _ Sys [const no-exps _] Env St -> (anvil.pf.quick-by evs-none (append Sys [Env St]) [])
+  SS Sys [app [app [const exps-cons _] E] Es] Env St ->
+    (let Th (anvil.pf.quick-value SS Sys E Env St)
+         Th2 (if (= Th none) none (anvil.pf.quick-values SS Sys Es Env St))
+      (if (= Th2 none)
+          none
+          (anvil.pf.quick-by evs-one (append Sys [E Es Env St (anvil.pf.value-in Th) (anvil.pf.value-in Th2)]) [Th Th2])))
+  _ _ _ _ _ -> none)
+(define anvil.pf.evs-const
+  -> (hol.head (hol.lhs (hd (tl (hd (tl (assoc evs-none (value anvil.pf.*quick*)))))))))
+
+\\ One step of a run that stands at code: a primitive or a call on values that
+\\ are known, or the first of some arguments if it is. Or same.
+(define anvil.pf.quick-go
+  SS [app [app [const then Ty] M] F] ->
+    (let Th (anvil.pf.quick-go SS M) (if (= Th same) same (anvil.pf.match-in Th [app [app [const then Ty] M] F])))
+  SS M -> (anvil.pf.quick-go-h SS (hol.head-name M) (hol.args M)))
+(define anvil.pf.quick-go-h
+  SS ev [Port Full Apps Fns D E Env St] ->
+    (let Kind (hol.head-name E)
+         PE (if (element? Kind [prim call]) (hol.args E) [])
+         Sys [Port Full Apps Fns D]
+         Th (if (= PE []) none (anvil.pf.quick-values SS Sys (hd (tl PE)) Env St))
+      (if (= Th none)
+          same
+          (anvil.pf.quick-by (if (= Kind prim) known-args known-call)
+                             (append Sys [(hd PE) (hd (tl PE)) Env St (anvil.pf.value-in Th)]) [Th])))
+  SS evs [Port Full Apps Fns D [app [app [const exps-cons _] E] Es] Env St] ->
+    (let Sys [Port Full Apps Fns D]
+         Th (anvil.pf.quick-value SS Sys E Env St)
+      (if (= Th none) same (anvil.pf.quick-by evs-first (append Sys [E Es Env St (anvil.pf.value-in Th)]) [Th])))
+  _ _ _ -> same)
+
+\\ |- ! w. port P Vs w = pair (ok r) w, or none. Each is worked out once.
+(define anvil.pf.quick-port
+  SS Port P Vs ->
+    (let Tm (hol.const-app pair [P (anvil.pf.list-of val Vs)])
+      (anvil.pf.recall Tm (value anvil.pf.*quick-ports*)
+        (freeze (let Run [app [app [app Port P] (anvil.pf.list-of val Vs)] (anvil.pf.quick-state)]
+                     Th (anvil.pf.run-full SS Run)
+                     R (if (= Th same) none (anvil.pf.quick-ok Th (hol.rhs Th)))
+                  (if (= R none) none
+                  (if (= (hd (tl (hol.args (hol.rhs Th)))) (anvil.pf.quick-state)) (hol.forall-intro (anvil.pf.quick-state) Th) none)))))))
+(define anvil.pf.port-value
+  Th -> (let Eq (hd (tl (tl (tl (hd (tl (tl (hol.thm-concl Th))))))))
+          (hd (hol.args (hd (hol.args (hd (tl (hol.args Eq)))))))))
+(set anvil.pf.*quick-ports* none)
+(define anvil.pf.quick-state -> [var w [tyvar 'a]])
+
+(define anvil.pf.quick-lookup
+  X [app [app [app [const with _] X] V] Env] -> (anvil.pf.quick-by lookup-here [X V Env] [])
+  X [app [app [app [const with _] Y] V] Env] ->
+    (let Th (anvil.pf.quick-lookup X Env)
+      (if (= Th none)
+          none
+          (anvil.pf.quick-by lookup-there [X Y V Env (hol.rhs Th)] [(hol.eqf-intro (anvil.pf.differ X Y)) Th])))
+    where (and (anvil.pf.str-known? (hd (tl X))) (anvil.pf.str-known? (hd (tl Y))))
+  _ _ -> none)
+
+\\ -------------------- variables that are not read again --------------------
+\\ Code made from a long program has a variable for each instruction, and reads
+\\ few of them later. Dropping the rest keeps the environment short.
+(hol.theorem then-same
+  [! m m2 f f2 [==> [= m m2] [! v s [= [f v s] [f2 v s]]] [= [then m f] [then m2 f2]]]]
+  [(hol.intros [m m2 f f2 h0 h]) (hol.have e [= f f2] [(hol.ext v) (hol.ext s) (hol.chain [])]) (hol.simp [])])
+(hol.theorem catch-same
+  [! m m2 f f2 [==> [= m m2] [! v s [= [f v s] [f2 v s]]] [= [catch m f] [catch m2 f2]]]]
+  [(hol.intros [m m2 f f2 h0 h]) (hol.have e [= f f2] [(hol.ext v) (hol.ext s) (hol.chain [])]) (hol.simp [])])
+(hol.theorem branch-same
+  [! v f g f2 g2 s [==> [= [f s] [f2 s]] [= [g s] [g2 s]] [= [branch v f g s] [branch v f2 g2 s]]]]
+  [(fn hol.induct) (hol.auto []) (hol.cases-on a1) (hol.auto [])])
+(hol.theorem itself [! x [= x x]] [(hol.simp [])])
+(hol.theorem ev-reads
+  [and [! e env env2 s [==> [reads env env2 e] [= [ev port full apps fns d e env s] [ev port full apps fns d e env2 s]]]]
+       [! es env env2 s [==> [reads-all env env2 es] [= [evs port full apps fns d es env s] [evs port full apps fns d es env2 s]]]]]
+  [(fn hol.induct) (hol.auto []) (hol.chain [then-same catch-same branch-same itself])])
+(hol.theorem trim
+  [! port full apps fns d e env s env2
+    [==> [reads env env2 e] [= [ev port full apps fns d e env s] [ev port full apps fns d e env2 s]]]]
+  [(hol.intros [port full apps fns d e env s env2 h]) (hol.chain [ev-reads])])
+(hol.theorem reads-quote [! env env2 l [reads env env2 [quote l]]] [(hol.simp [])])
+(hol.theorem reads-global [! env env2 g [reads env env2 [global g]]] [(hol.simp [])])
+(hol.theorem reads-match-fail [! env env2 f [reads env env2 [match-fail f]]] [(hol.simp [])])
+(hol.theorem reads-local
+  [! env env2 x [==> [= [lookup x env] [lookup x env2]] [reads env env2 [local x]]]] [(hol.auto [])])
+(hol.theorem reads-prim [! env env2 p es [==> [reads-all env env2 es] [reads env env2 [prim p es]]]] [(hol.auto [])])
+(hol.theorem reads-call [! env env2 f es [==> [reads-all env env2 es] [reads env env2 [call f es]]]] [(hol.auto [])])
+(hol.theorem reads-thaw [! env env2 a [==> [reads env env2 a] [reads env env2 [thaw a]]]] [(hol.auto [])])
+(hol.theorem reads-set [! env env2 g a [==> [reads env env2 a] [reads env env2 [set g a]]]] [(hol.auto [])])
+(hol.theorem reads-appl
+  [! env env2 a b [==> [reads env env2 a] [reads env env2 b] [reads env env2 [appl a b]]]] [(hol.auto [])])
+(hol.theorem reads-trap
+  [! env env2 a b [==> [reads env env2 a] [reads env env2 b] [reads env env2 [trap a b]]]] [(hol.auto [])])
+(hol.theorem reads-ifte
+  [! env env2 a b c [==> [reads env env2 a] [reads env env2 b] [reads env env2 c] [reads env env2 [ifte a b c]]]]
+  [(hol.auto [])])
+(hol.theorem reads-bind
+  [! env env2 x a b
+    [==> [reads env env2 a] [! v [reads [with x v env] [with x v env2] b]] [reads env env2 [bind x a b]]]]
+  [(hol.auto [])])
+(hol.theorem reads-no-exps [! env env2 [reads-all env env2 no-exps]] [(hol.simp [])])
+(hol.theorem reads-exps-cons
+  [! env env2 e es [==> [reads env env2 e] [reads-all env env2 es] [reads-all env env2 [exps-cons e es]]]]
+  [(hol.auto [])])
+(hol.theorem same-here [! x v env env2 [= [lookup x [with x v env]] [lookup x [with x v env2]]]] [(hol.simp [])])
+(hol.theorem same-there
+  [! x y v env env2 [==> [= [= x y] false] [= [lookup x env] [lookup x env2]]
+                         [= [lookup x [with y v env]] [lookup x [with y v env2]]]]]
+  [(hol.intros [x y v env env2 h1 h2]) (hol.simp [])])
+
+(set anvil.pf.*quick* (append (value anvil.pf.*quick*) (map (/. N [N (anvil.pf.quick-rule N)])
+  [trim reads-quote reads-global reads-match-fail reads-local reads-prim reads-call reads-thaw reads-set reads-appl
+   reads-trap reads-ifte reads-bind reads-no-exps reads-exps-cons same-here same-there])))
+
+(define anvil.pf.env-1 -> [var env env])
+(define anvil.pf.env-2 -> [var env2 env])
+
+\\ [Xs Theorem]: Code gives the same in env and env2 if each of Xs is the same in
+\\ both, which the theorem assumes. Or none, if the code keeps its environment.
+(define anvil.pf.reads-of
+  [const N Ty] ->
+    (anvil.pf.recall N anvil.pf.reads
+      (freeze (let Open (anvil.pf.open-name [const N Ty])
+                   R (anvil.pf.reads-of (hol.rhs Open))
+                (if (= R none)
+                    none
+                    (let C (hol.thm-concl (hd (tl R)))
+                         Eq (hol.comb same Open (hd (tl C)) [const N Ty])
+                      [(hd R) (hol.r-eq-mp (hol.hol-sym Eq) (hd (tl R)))])))))
+    where (anvil.pf.named? N)
+  Code -> (anvil.pf.reads-h (hol.head-name Code) (hol.args Code)))
+
+(define anvil.pf.reads-h
+  local [X] -> [[X] (anvil.pf.reads-by reads-local [X] [])]
+  quote [L] -> [[] (anvil.pf.reads-by reads-quote [L] [])]
+  global [G] -> [[] (anvil.pf.reads-by reads-global [G] [])]
+  match-fail [F] -> [[] (anvil.pf.reads-by reads-match-fail [F] [])]
+  no-exps [] -> [[] (anvil.pf.reads-by reads-no-exps [] [])]
+  prim [P Es] -> (anvil.pf.reads-parts reads-prim [P Es] [Es])
+  call [F Es] -> (anvil.pf.reads-parts reads-call [F Es] [Es])
+  set [G A] -> (anvil.pf.reads-parts reads-set [G A] [A])
+  thaw [A] -> (anvil.pf.reads-parts reads-thaw [A] [A])
+  appl [A B] -> (anvil.pf.reads-parts reads-appl [A B] [A B])
+  trap [A B] -> (anvil.pf.reads-parts reads-trap [A B] [A B])
+  exps-cons [A B] -> (anvil.pf.reads-parts reads-exps-cons [A B] [A B])
+  ifte [A B C] -> (anvil.pf.reads-parts reads-ifte [A B C] [A B C])
+  bind [X A B] ->
+    (let RA (anvil.pf.reads-of A)
+         RB (if (= RA none) none (anvil.pf.reads-of B))
+      (if (= RB none)
+          none
+          (let Under (anvil.pf.reads-under X RB)
+            [(union (hd RA) (hd Under)) (anvil.pf.reads-by reads-bind [X A B] [(hd (tl RA)) (hd (tl Under))])])))
+  _ _ -> none)
+
+(define anvil.pf.reads-by
+  Name Tms Ths -> (anvil.pf.quick-by Name [(anvil.pf.env-1) (anvil.pf.env-2) | Tms] Ths))
+
+(define anvil.pf.reads-parts
+  Name Tms Codes ->
+    (let Rs (map (fn anvil.pf.reads-of) Codes)
+      (if (element? none Rs)
+          none
+          [(hol.foldl (/. Xs R (union (hd R) Xs)) [] Rs) (anvil.pf.reads-by Name Tms (map (/. R (hd (tl R))) Rs))])))
+
+\\ The same for code in which X is bound: for any value of X.
+(define anvil.pf.reads-under
+  X [Xs Th] ->
+    (let V [var v val]
+         With (/. Env (hol.const-app with [X V Env]))
+         E (anvil.pf.env-1)
+         E2 (anvil.pf.env-2)
+         Th1 (hol.r-inst [[E (With E)] [E2 (With E2)]] Th)
+         Th2 (hol.foldl (/. T Y (hol.cut (if (= X Y)
+                                            (anvil.pf.quick-by same-here [X V E E2] [])
+                                            (anvil.pf.quick-by same-there [Y X V E E2] [(hol.eqf-intro (anvil.pf.differ Y X))]))
+                                        T)) Th1 Xs)
+      [(remove X Xs) (hol.forall-intro V Th2)]))
+
+\\ |- M = the same with only the variables that its code reads, or same.
+(define anvil.pf.trim
+  M -> (anvil.pf.trim-h (hol.args M)))
+(define anvil.pf.trim-h
+  [Port Full Apps Fns D E Env St] ->
+    (let R (anvil.pf.reads-of E)
+         Xs (if (= R none) [] (hd R))
+         Env2 (if (= R none) Env (anvil.pf.env-only Xs Env))
+      (if (or (= R none) (> (* 2 (anvil.pf.env-size Env2)) (anvil.pf.env-size Env)))
+          same
+          (let Th (hol.r-inst [[(anvil.pf.env-1) Env] [(anvil.pf.env-2) Env2]] (hd (tl R)))
+               Found (map (/. X [(anvil.pf.quick-lookup X Env) (anvil.pf.quick-lookup X Env2)]) Xs)
+            (if (element? [none none] Found)
+                same
+                (anvil.pf.quick-by trim [Port Full Apps Fns D E Env St Env2]
+                  [(hol.foldl (/. T F (hol.cut (hol.r-trans (hd F) (hol.hol-sym (hd (tl F)))) T)) Th Found)])))))
+    where (> (anvil.pf.env-size Env) 16)
+  _ -> same)
+
+(define anvil.pf.env-size
+  [app _ Env] -> (+ 1 (anvil.pf.env-size Env))
+  _ -> 0)
+\\ The entries for Xs, each where it is found first.
+(define anvil.pf.env-only
+  Xs [app [app [app With X] V] Env] ->
+    (if (element? X Xs)
+        [app [app [app With X] V] (anvil.pf.env-only (remove X Xs) Env)]
+        (anvil.pf.env-only Xs Env))
+  _ Env -> Env)
+
 \\ -------------------- using them --------------------
+(define anvil.pf.zip
+  _ [] _ -> []
+  F [X | Xs] [Y | Ys] -> [(F X Y) | (anvil.pf.zip F Xs Ys)])
+
 \\ A rule's conclusion, with its premises proved in turn by the functions given.
 (define anvil.pf.match-rule
   Name Args Solvers ->
-    (hol.foldl (/. Th Solve (hol.r-mp Th (Solve (hd (hol.dest-imp (hol.thm-concl Th))))))
-               (hol.beta-thm (hol.specialise Args (hol.thm Name))) Solvers))
+    (let R (anvil.pf.recall Name anvil.pf.rule (freeze (anvil.pf.quick-rule Name)))
+         T (hol.foldl (/. T P (hol.match-type (hd P) (hol.type-of (hd (tl P))) T)) []
+                      (anvil.pf.zip (/. V A [(hd (tl (tl V))) A]) (hd R) Args))
+         Vs (map (/. V (hol.subst-term-ty T V)) (hd R))
+         Th1 (if (hol.trivial-type-sub? T) (hd (tl R)) (hol.r-inst-type T (hd (tl R))))
+         Th2 (hol.r-inst (anvil.pf.quick-sub Vs Args) Th1)
+         Th (anvil.pf.match-premises Th2 (hol.thm-hyps Th2) Solvers)
+      (if (element? Name [by-calls split-list]) (hol.beta-thm Th) Th)))
+
+(define anvil.pf.match-premises
+  Th [] [] -> Th
+  Th [P | Ps] [Solve | Solvers] ->
+    (let Beta (hol.simp-conv [[] [] -1] P)
+         ThP (Solve (hol.after Beta P))
+      (anvil.pf.match-premises
+        (hol.cut (if (= Beta same) ThP (hol.r-eq-mp (hol.hol-sym Beta) ThP)) Th) Ps Solvers)))
 
 \\ From |- X = X2, |- Y = Y2 and |- more X2 Y2 to |- more X Y.
 (define anvil.pf.match-from
@@ -476,7 +1019,7 @@
   C -> (element? C [below answer enter perform open-frozen catch rescue]))
 
 (define anvil.pf.match-ret
-  Name Args -> (hol.beta-thm (hol.specialise Args (hol.thm Name))))
+  Name Args -> (anvil.pf.match-rule Name Args []))
 
 (define anvil.pf.match-fail
   X Y -> (let A (anvil.pf.match-does X)
@@ -529,12 +1072,29 @@
 
 \\ Take a run to the next piece of code, as [then [ev ...] f], if there is one.
 (define anvil.pf.match-code
-  SS Tm -> (let Th (anvil.pf.run-to-code SS Tm)
+  SS Tm -> (let Th (anvil.pf.run-to-quick SS Tm)
                 Tm1 (hol.after Th Tm)
                 Ret (if (or (anvil.pf.pause? Tm1) (= (hol.head-name Tm1) catch)) (anvil.pf.match-ret then-ret [Tm1]) same)
                 Tm2 (hol.after Ret Tm1)
-                Tidy (if (empty? (anvil.pf.match-paused Tm2)) same (anvil.pf.match-tidy SS Tm2))
-             (hol.then-conv (hol.then-conv Th Ret) Tidy)))
+                At (anvil.pf.match-paused Tm2)
+                Trim (if (empty? At) same (anvil.pf.trim (hd At)))
+                Short (if (= Trim same) same (anvil.pf.match-in Trim Tm2))
+                Tidy (if (empty? At) same (anvil.pf.match-tidy SS (hol.after Short Tm2)))
+             (hol.then-conv (hol.then-conv (hol.then-conv Th Ret) Short) Tidy)))
+
+\\ Stop only at code whose result is not known.
+(define anvil.pf.run-to-quick
+  SS Tm -> (let Th (anvil.pf.run-to-code SS Tm)
+                Quick (anvil.pf.quick-first SS (hol.after Th Tm))
+             (if (= Quick same) Th (hol.then-conv (hol.then-conv Th Quick) (anvil.pf.run-to-quick SS (hol.rhs Quick))))))
+(define anvil.pf.quick-first
+  SS [app [app [const then Ty] M] F] ->
+    (let Th (anvil.pf.quick-first SS M)
+      (if (= Th same) same (anvil.pf.match-in Th [app [app [const then Ty] M] F])))
+  SS [app [app [const catch Ty] M] F] ->
+    (let Th (anvil.pf.quick-first SS M)
+      (if (= Th same) same (anvil.pf.match-in Th [app [app [const catch Ty] M] F])))
+  SS M -> (if (anvil.pf.pause? M) (anvil.pf.quick SS M) same))
 
 (define anvil.pf.match-paused
   [app [app [const then Ty] M] F] -> [M F]  where (anvil.pf.pause? M)
@@ -542,9 +1102,10 @@
 
 \\ Simplify the environment and the state of the code.
 (define anvil.pf.match-tidy
-  SS [app [app Then [app [app Ev Env] St]] F] ->
-    (let ThM (hol.comb (hol.comb same (anvil.pf.run-full SS Env) Ev Env) (anvil.pf.run-full SS St) [app Ev Env] St)
-      (anvil.pf.match-in ThM [app [app Then [app [app Ev Env] St]] F])))
+  SS [app [app Then [app [app [app Ev E] Env] St]] F] ->
+    (let ThE (hol.comb same (anvil.pf.open-name E) Ev E)
+         ThM (hol.comb (hol.comb ThE (anvil.pf.run-full SS Env) [app Ev E] Env) (anvil.pf.run-full SS St) [app [app Ev E] Env] St)
+      (anvil.pf.match-in ThM [app [app Then [app [app [app Ev E] Env] St]] F])))
 
 \\ From |- M = M2 to |- then M F = then M2 F.
 (define anvil.pf.match-in
@@ -552,23 +1113,16 @@
 
 (define anvil.pf.match-codes
   Env Fuel [M F] [M2 G] X Y ->
-    (let SS (hd Env)
-         A (hol.args M)
+    (let A (hol.args M)
          B (hol.args M2)
          Code (anvil.pf.nth-arg 5 A)
          Code2 (anvil.pf.nth-arg 5 B)
       (cases (and (hol.alpha-eq? Code Code2) (hol.alpha-eq? (anvil.pf.nth-arg 7 A) (anvil.pf.nth-arg 7 B)))
              (anvil.pf.match-same-code Env Fuel [M F] [M2 G] X Y)
-             \\ Calls of different functions: the new code goes first, since its
-             \\ call may replace the original's.
-             (and (= (hol.head-name Code) call) (= (hol.head-name Code2) call)
-                  (not (= (hd (hol.args Code)) (hd (hol.args Code2)))))
-             (if (= (hd (tl (tl Env))) first)
-                 (anvil.pf.match-step Env Fuel same (anvil.pf.run-root SS M2) X Y)
-                 (anvil.pf.match-step Env Fuel (anvil.pf.run-root SS M) same X Y))
-             (= (hol.head-name Code) (hol.head-name Code2))
-             (anvil.pf.match-step Env Fuel (anvil.pf.run-root SS M) (anvil.pf.run-root SS M2) X Y)
-             true (anvil.pf.match-advance Env Fuel [M F] [M2 G] X Y)))
+             (anvil.pf.match-nested? (hol.head-name Code) (hol.head-name Code2) F G)
+             (anvil.pf.match-join Env Fuel [M F] [M2 G]
+               (freeze (anvil.pf.match-apart Env Fuel [M F] [M2 G] Code Code2 X Y)))
+             true (anvil.pf.match-apart Env Fuel [M F] [M2 G] Code Code2 X Y)))
   \\ Inside an error handler in both.
   Env Fuel [] [] [app [app [const then Ty] [app [app [const catch Ty2] M] H]] F]
                  [app [app [const then Ty] [app [app [const catch Ty2] M2] H2]] G] ->
@@ -581,6 +1135,58 @@
   Env Fuel [] [M2 G] [app [app Then M] F] [app [app Then2 _] _] ->
     (anvil.pf.match-replaced Env Fuel M M2 F G [app [app Then M] F] [app [app Then2 M2] G])
   Env Fuel _ _ X Y -> (anvil.pf.match-next Env Fuel X Y))
+
+\\ At different code.
+(define anvil.pf.match-apart
+  Env Fuel [M F] [M2 G] Code Code2 X Y ->
+    (let SS (hd Env)
+      (cases
+        \\ Calls of different functions: the new code goes first, since its
+        \\ call may replace the original's.
+        (and (= (hol.head-name Code) call) (= (hol.head-name Code2) call)
+             (not (= (hd (hol.args Code)) (hd (hol.args Code2)))))
+        (if (= (hd (tl (tl Env))) first)
+            (anvil.pf.match-step Env Fuel same (anvil.pf.run-root SS M2) X Y)
+            (anvil.pf.match-step Env Fuel (anvil.pf.run-root SS M) same X Y))
+        (= (hol.head-name Code) (hol.head-name Code2))
+        (anvil.pf.match-step Env Fuel (anvil.pf.run-root SS M) (anvil.pf.run-root SS M2) X Y)
+        true (anvil.pf.match-advance Env Fuel [M F] [M2 G] X Y))))
+
+\\ Both runs have more to do after the code they are at, F and G. Following that
+\\ with the rest still to do is slow where code is nested, as in (do A (do B ...)),
+\\ and where a test is not known, the rest would be gone over once for each branch.
+\\ So show first that the two come to the same, and then go on once. If they do
+\\ not, go on as for other code. Only *waste* steps in all may be lost to that.
+(define anvil.pf.match-nested?
+  Kind Kind2 F G -> (and (anvil.pf.match-more-to-do? F) (anvil.pf.match-more-to-do? G))
+    where (and (or (element? Kind [call ifte]) (element? Kind2 [call ifte]))
+               (not (or (= Kind prim) (= Kind2 prim))))
+  _ _ _ _ -> false)
+(define anvil.pf.match-more-to-do?
+  [abs V _ [abs W _ [app [app [const pair _] [app [const ok _] [var V _]]] [var W _]]]] -> false
+  _ -> true)
+
+(set anvil.pf.*waste* 1000)
+(define anvil.pf.match-join?
+  F G -> (and (> (value anvil.pf.*waste*) 0) (and (anvil.pf.match-more-to-do? F) (anvil.pf.match-more-to-do? G))))
+(define anvil.pf.match-try
+  Prove -> (let Start (value anvil.pf.*steps*)
+                R (trap-error (thaw Prove) (/. E (anvil.pf.match-wasted Start E)))
+                _ (if (= R none) ok (set anvil.pf.*joined* true))
+             R))
+\\ With none left to waste, give up.
+(define anvil.pf.match-wasted
+  Start E -> (let Left (- (value anvil.pf.*waste*) (- (value anvil.pf.*steps*) Start))
+                  _ (set anvil.pf.*waste* Left)
+               (if (> Left 0) none (error (error-to-string E)))))
+(define anvil.pf.match-join
+  Env Fuel [M F] [M2 G] Else ->
+    (let Th (anvil.pf.match-try (freeze (anvil.pf.match-more Env Fuel (hol.tm [: [more M M2] bool]))))
+      (if (= Th none)
+          (thaw Else)
+          (anvil.pf.match-rule then-more [M M2 F G] [(/. P Th) (anvil.pf.match-all Env Fuel)])))
+    where (anvil.pf.match-join? F G)
+  _ _ _ _ Else -> (thaw Else))
 
 \\ The runs are at different code. Take a step in one if that does not go past
 \\ a primitive whose result is not known, or else go on in both.
@@ -596,19 +1202,7 @@
   _ [] -> same
   SS [M F] ->
     (let Kind (hol.head-name (anvil.pf.nth-arg 5 (hol.args M)))
-      (cases (element? Kind [ifte bind]) (anvil.pf.match-open SS (anvil.pf.run-root SS M) M)
-             (= Kind prim) (let Th (anvil.pf.run-steps SS M)
-                             (if (= (hol.head-name (hol.after Th M)) pair) Th same))
-             true same)))
-
-\\ Th is |- M = then M1 f. If M1 comes to a value at once, go on from there.
-(define anvil.pf.match-open
-  SS Th M ->
-    (let Tm (hol.after Th M)
-         ThM (anvil.pf.run-steps SS (hd (hol.args Tm)))
-      (if (= (hol.head-name (hol.after ThM (hd (hol.args Tm)))) pair)
-          (hol.then-conv Th (anvil.pf.match-in ThM Tm))
-          Th)))
+      (if (element? Kind [ifte bind]) (anvil.pf.run-root SS M) same)))
 
 (define anvil.pf.nth-arg
   0 [X | _] -> X
@@ -626,20 +1220,15 @@
       (anvil.pf.match-from ThX ThY
         (anvil.pf.match-more Env Fuel (hol.tm [: [more (hol.after ThX X) (hol.after ThY Y)] bool])) Goal)))
 
-\\ Both runs are at the same code in the same state. If its value is known, go
-\\ on with that.
+\\ Both runs are at the same code in the same state.
 (define anvil.pf.match-same-code
   Env Fuel [M F] [M2 G] X Y ->
     (let SS (hd Env)
-         Prim (= (hol.head-name (anvil.pf.nth-arg 5 (hol.args M))) prim)
-         Th (if Prim (anvil.pf.run-steps SS M) same)
-         Th2 (if (= (hol.head-name (hol.after Th M)) pair) (anvil.pf.run-steps SS M2) same)
-      (if (= (hol.head-name (hol.after Th2 M2)) pair)
-          (anvil.pf.match-step Env Fuel Th Th2 X Y)
-          (let Reads (anvil.pf.match-reads SS M M2)
-            (if (= Reads none)
-                (anvil.pf.match-step Env Fuel (anvil.pf.run-root SS M) (anvil.pf.run-root SS M2) X Y)
-                (anvil.pf.match-rule then-more [M M2 F G] [(/. P Reads) (anvil.pf.match-all Env Fuel)]))))))
+         Reads (anvil.pf.match-reads SS M M2)
+      (if (= Reads none)
+          (anvil.pf.match-join Env Fuel [M F] [M2 G]
+            (freeze (anvil.pf.match-step Env Fuel (anvil.pf.run-root SS M) (anvil.pf.run-root SS M2) X Y)))
+          (anvil.pf.match-rule then-more [M M2 F G] [(/. P Reads) (anvil.pf.match-all Env Fuel)]))))
 
 \\ |- more M M2 if the code of M finds the same values in both environments.
 (define anvil.pf.match-reads
@@ -722,19 +1311,36 @@
   _ -> false)
 
 \\ A proof that takes too long is given up, so that forge does not hang. The
-\\ work grows with the square of the length of a specialised program.
+\\ work grows with the length of the code. Code that runs in the same way after
+\\ a test, whatever its result, is gone over once (see match-join), and a part of
+\\ the proof that fails is tried in another way, in at most *waste* steps.
 (set anvil.*proof-seconds* 10)
 (set anvil.pf.*until* 0)
 (define anvil.pf.match-start
   -> (do (set anvil.pf.*pause* false)
+         (set anvil.pf.*waste* 1000)
+         (set anvil.pf.*joined* false)
+         (set anvil.pf.*most-steps* -1)
+         (set anvil.pf.*steps* 0)
+         (set anvil.pf.*quick-ports* (gensym anvil.pf.ports))
          (set anvil.pf.*list-calls* [])
          (set anvil.pf.*list-laws* [])
          (set anvil.pf.*list-notes* [])
          (set anvil.pf.*until* (+ (get-time run) (value anvil.*proof-seconds*)))))
+\\ What follows a test may run the same only because of what the test showed. So
+\\ after a proof that went over such code once has failed, go over it for each
+\\ result, but only for so many steps, since those can double with each test.
+(define anvil.pf.match-again
+  -> (do (anvil.pf.match-start)
+         (set anvil.pf.*waste* 0)
+         (set anvil.pf.*most-steps* 1000)))
 (define anvil.pf.match-count
-  -> (if (> (get-time run) (value anvil.pf.*until*))
-         (error "not finished in ~A seconds" (value anvil.*proof-seconds*))
-         ok))
+  -> (cases (> (get-time run) (value anvil.pf.*until*))
+            (error "not finished in ~A seconds" (value anvil.*proof-seconds*))
+            (= (value anvil.pf.*steps*) (value anvil.pf.*most-steps*))
+            (error "not finished in ~A steps" (value anvil.pf.*steps*))
+            true (do (set hol.*steps* 0) (set anvil.pf.*steps* (+ 1 (value anvil.pf.*steps*))))))
+(set anvil.pf.*steps* 0)
 
 (define anvil.pf.match-as-go
   X go -> (anvil.pf.match-ret ret-go (hol.args X))  where (= (hol.head-name X) pair)
@@ -745,6 +1351,20 @@
   Env Fuel [go R S F] [go R2 S2 G] X Y ->
     (anvil.pf.match-rule more-go [R S F G] [(anvil.pf.match-all Env Fuel)])
     where (and (hol.alpha-eq? R R2) (hol.alpha-eq? S S2))
+  Env Fuel [choose V [app [app [const then Ty] A] F] [app [app [const then Ty2] B] F2] S]
+           [choose V2 [app [app [const then Ty3] A2] G] [app [app [const then Ty4] B2] G2] S2] X Y ->
+    (let Parts (anvil.pf.match-try
+                 (freeze [(anvil.pf.match-more Env Fuel (hol.tm [: [more A A2] bool]))
+                          (anvil.pf.match-more Env Fuel (hol.tm [: [more B B2] bool]))]))
+      (if (= Parts none)
+          (anvil.pf.match-rule more-choose
+            [V S [app [app [const then Ty] A] F] [app [app [const then Ty2] B] F2]
+                 [app [app [const then Ty3] A2] G] [app [app [const then Ty4] B2] G2]]
+            [(anvil.pf.match-more Env Fuel) (anvil.pf.match-more Env Fuel)])
+          (anvil.pf.match-rule choose-then-more [V S A B F A2 B2 G]
+            [(/. P (hd Parts)) (/. P (hd (tl Parts))) (anvil.pf.match-all Env Fuel)])))
+    where (and (and (hol.alpha-eq? V V2) (hol.alpha-eq? S S2))
+               (and (and (hol.alpha-eq? F F2) (hol.alpha-eq? G G2)) (anvil.pf.match-join? F G)))
   Env Fuel [choose V A B S] [choose V2 A2 B2 S2] X Y ->
     (anvil.pf.match-rule more-choose [V S A B A2 B2] [(anvil.pf.match-more Env Fuel) (anvil.pf.match-more Env Fuel)])
     where (and (hol.alpha-eq? V V2) (hol.alpha-eq? S S2))
@@ -813,7 +1433,7 @@
 \\ Go into a call: the original's, unless it is waiting at something else or the
 \\ other run has not reached its loop.
 (define anvil.pf.match-unfold
-  _ 0 _ _ -> (error "more than 64 nested calls were followed without reaching a known loop")
+  _ 0 _ _ -> (error "more than ~A nested calls were followed without reaching a known loop" (value anvil.pf.*most-calls*))
   Env Fuel X Y ->
     (let Side (hd (tl (tl Env)))
          CallX (anvil.pf.match-at-call? X)
