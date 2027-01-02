@@ -602,7 +602,7 @@ def main() -> int:
     # 1. Emit primary ANVIL bundle to obtain canonical spec.kl + entry.kl + forged residual.kl.
     base_bundle = args.store / "_base_bundle"
     base_bundle.mkdir(parents=True, exist_ok=True)
-    forge_cmd = [str(anvil_bin), "forge", "--buri-bundle", str(base_bundle),
+    forge_cmd = [str(anvil_bin), "forge", "--no-proofs", "--buri-bundle", str(base_bundle),
                  str(args.source), "-e", args.entry, "-o", "/dev/null", *args.targets]
     res = subprocess.run(forge_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if res.returncode != 0:

@@ -51,6 +51,8 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     packet_bin = work / "packet-app"
     out = run(cli, "forge", "--closed", "--print-kl", packet_src,
               "-e", "app-main", "-o", packet_bin, "handle-frame", cwd=work)
+    if "[ANVIL] Not proved: handle-frame (" not in out:
+        raise SystemExit(f"the proof does not use laws, yet handle-frame is not reported:\n{out}")
     for marker in ("[ANVIL] Verified rev-append", "[ANVIL] Verified rev-involutive",
                    "[ANVIL] Supercompiled handle-frame"):
         if marker not in out:
@@ -66,7 +68,9 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
               "-e", "app-main", "-o", fut_bin, "fast-pipeline", "run-loop", cwd=work)
     for marker in ("[ANVIL] Verified scale-zero",
                    "[ANVIL] Supercompiled fast-pipeline (0 residual helpers)",
-                   "[ANVIL] Supercompiled run-loop (1 residual helpers)"):
+                   "[ANVIL] Supercompiled run-loop (1 residual helpers)",
+                   "[ANVIL] Proved fast-pipeline: same results and effects as before (assumes ",
+                   "[ANVIL] Proved run-loop: same results and effects as before (assumes "):
         if marker not in out:
             raise SystemExit(f"missing {marker!r} in futamura forge output:\n{out}")
     fast_kl = next((l for l in out.splitlines() if l.startswith("[ANVIL] KL fast-pipeline:")), "")
@@ -75,6 +79,25 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         raise SystemExit(f"fast-pipeline was not fully specialized:\n{fast_kl}")
     if (not loop_kl or "exec-loop_spec" not in loop_kl or "[exec-loop " in loop_kl):
         raise SystemExit(f"run-loop was not folded into a residual loop:\n{loop_kl}")
+
+    # 4a. Proofs can be required or skipped. Without them nothing is saved.
+    for flags, fns, made in ((["--require-proofs"], ["fast-pipeline", "run-loop"], True),
+                             (["--require-proofs"], ["fast-pipeline", "exec-loop"], False),
+                             (["--no-proofs"], ["exec-loop"], True)):
+        target = work / "proofs-app"
+        out = run(cli, "forge", "--closed", *flags, "--manifest", work / "proofs.json", fut_src,
+                  "-e", "app-main", "-o", target, *fns, cwd=work, success=made)
+        if target.exists() != made:
+            raise SystemExit(f"{flags} {fns}: saved a program: {not made}\n{out}")
+        if not made and "of the specialised functions not proved: exec-loop" not in out:
+            raise SystemExit(f"--require-proofs does not say what is missing:\n{out}")
+        if made:
+            proofs = json.loads((work / "proofs.json").read_text())["proofs"]
+            want = [] if "--no-proofs" in flags else [[f, "proved"] for f in fns]
+            if [[p["fn"], p["status"]] for p in proofs] != want:
+                raise SystemExit(f"{flags} {fns}: unexpected proofs in the manifest: {proofs}")
+            (work / "proofs.json").unlink()
+            target.unlink()
 
     # 4b. Specialising must not drop, repeat or reorder effects and errors.
     effects = (ROOT / "tests/effects.shen").read_text()
@@ -194,11 +217,12 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         "(define app-main -> (output \"~S~%\" (deep-150 7)))\n"
     )
     deep_bin = work / "deep-app"
-    out = run(cli, "forge", "--closed", "--print-kl", deep_src,
+    out = run(cli, "forge", "--closed", "--print-kl", "--proof-seconds", "1", deep_src,
               "-e", "app-main", "-o", deep_bin, "deep-150", cwd=work)
     deep_kl = next((l for l in out.splitlines() if l.startswith("[ANVIL] KL deep-150:")), "")
     if ("[ANVIL] Supercompiled deep-150 (0 residual helpers)" not in out
-            or not deep_kl or "run-deep" in deep_kl):
+            or not deep_kl or "run-deep" in deep_kl
+            or "[ANVIL] Not proved: deep-150 (not finished in 1 seconds" not in out):
         raise SystemExit(f"deep-150 was not fully specialized:\n{out}")
     deep_src.unlink()
 

@@ -713,6 +713,20 @@
 (define anvil.elapsed-ms
   T0 T1 -> (* 1000.0 (- T1 T0)))
 
+\\ What to do about proofs that the specialised functions give the same answers:
+\\ try, skip, or require.
+(set anvil.*proofs* try)
+
+\\ Specialise F, and keep what is needed to prove the result right: [Target Job],
+\\ where Job has the definitions in reach as they are now.
+(define anvil.supercompile-target
+  F -> (let Before (length (value anvil.*bundle-targets*))
+            _ (anvil.supercompile-fn F)
+            Targets (value anvil.*bundle-targets*)
+         (if (or (= (value anvil.*proofs*) skip) (= (length Targets) Before))
+             []
+             [[(hd Targets) (if (hd (tl (hd Targets))) (anvil.pf.job (hd Targets)) [])]])))
+
 (define anvil.build-verified-opts
   Source Target Entry Targets Closed PrintKL ->
     (let _ (if (and (not (= Target "/dev/null"))
@@ -737,21 +751,26 @@
          EffectiveTargets (if (empty? Targets) (anvil.discover-targets Entry) Targets)
          _ (anvil.bundle.capture-specs EffectiveTargets)
          T2 (get-time run)
-         _ (map (fn anvil.supercompile-fn) EffectiveTargets)
+         Jobs (mapcan (fn anvil.supercompile-target) EffectiveTargets)
          T3 (get-time run)
+         _ (map (fn anvil.prove-target) Jobs)
+         T4 (get-time run)
          _ (if PrintKL (anvil.print-kl-list EffectiveTargets) ok)
          LoadMs (anvil.elapsed-ms T0 T1)
          DiscMs (anvil.elapsed-ms T1 T2)
          ScMs   (anvil.elapsed-ms T2 T3)
-         TotMs  (anvil.elapsed-ms TStart T3)
+         ProofMs (anvil.elapsed-ms T3 T4)
+         TotMs  (anvil.elapsed-ms TStart T4)
          _ (anvil.manifest.record-phase "load" LoadMs)
          _ (anvil.manifest.record-phase "discover" DiscMs)
          _ (anvil.manifest.record-phase "supercompile" ScMs)
+         _ (anvil.manifest.record-phase "proofs" ProofMs)
          _ (anvil.manifest.record-phase "total" TotMs)
          _ (if (value anvil.*profile-mode*)
-               (output "[ANVIL] Profile (ms): load=~S discover=~S supercompile=~S total=~S~%"
-                       LoadMs DiscMs ScMs TotMs)
+               (output "[ANVIL] Profile (ms): load=~S discover=~S supercompile=~S proofs=~S total=~S~%"
+                       LoadMs DiscMs ScMs ProofMs TotMs)
                ok)
+         _ (anvil.check-proofs)
          _ (anvil.write-manifest (value anvil.*manifest-path*) "forge" Source Target Entry Closed)
          _ (anvil.write-buri-bundle (value anvil.*buri-bundle-dir*) Source Entry Closed)
          \\ 3. Scrub prover tables before closed tree-shaking

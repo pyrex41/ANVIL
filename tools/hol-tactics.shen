@@ -943,7 +943,8 @@
   _ _ fail -> fail
   [] _ T -> T
   [P | Ps] [app [const ! _] [abs _ Ty B]] T ->
-    (hol.fit-types-h Ps B (hol.match-type Ty (hol.type-of P) T)))
+    (hol.fit-types-h Ps B (hol.match-type Ty (hol.type-of P) T))
+  _ _ _ -> (error "hol: more terms than quantified variables"))
 
 (define hol.specialise
   Tms Th -> (hol.spec Tms (hol.fit-types Tms Th)))

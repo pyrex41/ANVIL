@@ -98,6 +98,7 @@ Only use trusted files. All commands execute Shen code.
 | --- | --- |
 | Commands, flags, proof gating, and frontier usage | [docs/usage.md](docs/usage.md) |
 | How the prover, supercompiler, and bundle pipeline work | [docs/design.md](docs/design.md) |
+| What `forge` proves about the functions it specialises | [docs/forge-proofs.md](docs/forge-proofs.md) |
 | Datatypes, recursive functions and tactics on that kernel | [docs/hol-library.md](docs/hol-library.md) |
 | The pure-Shen LCF HOL kernel and its remaining axioms | [docs/hol-kernel.md](docs/hol-kernel.md) |
 | Benchmarks and measurement method (Shen/JIT v0.21) | [docs/measurements.md](docs/measurements.md) |

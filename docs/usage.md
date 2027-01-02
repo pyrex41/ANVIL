@@ -27,7 +27,7 @@ anvil prove [--cache] FILE
 anvil compile [--closed] [--cache] FILE -o EXECUTABLE
 anvil solve [--cache] FILE
 anvil verify [--manifest FILE] [--profile] FILE | --check-manifest FILE
-anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] FILE -e ENTRY -o EXECUTABLE [FN ...]
+anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--no-proofs | --require-proofs] [--proof-seconds N] FILE -e ENTRY -o EXECUTABLE [FN ...]
 ```
 
 `prove` and `compile` preserve stock THORN inference counts and proof traces.
@@ -49,6 +49,9 @@ cost-guided KLambda extraction, and 1st Futamura unfolding/folding, and saves
 a standalone native executable starting at `ENTRY` (`--closed` tree-shakes
 THORN and verification scaffolding out of the binary; `--print-kl` prints each
 specialized function’s residual KLambda; `--profile` logs per-phase timings).
+`forge` also tries to prove that each function it changed gives the same results
+and effects as before, and reports which it could not. `--require-proofs` saves
+nothing unless all are proved. See [forge-proofs.md](forge-proofs.md).
 
 Only use trusted files. Both commands run Shen code. In particular,
 `compile` runs the setup in your file, including `kb->`. It saves the

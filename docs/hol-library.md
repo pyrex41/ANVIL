@@ -19,7 +19,7 @@ comes from the kernel's rules.
 
 A larger use is the closed-profile proof in `verification/closed/anvil` of
 [Yggdrasil](https://github.com/pyrex41/yggdrasil), which was first written for
-HOL4.
+HOL4. `anvil forge` uses the library to [prove its own output](forge-proofs.md).
 
 Run the tests and [two larger examples](../examples/hol-programs.shen), a
 correct compiler and a proof that part of a program runs like the whole:
