@@ -10,6 +10,7 @@
 (set anvil.*exact-rules* [])    \\ equations that hold for every input
 (set anvil.*whole-fns* [])      \\ defverified functions all of whose clauses are equations
 (set anvil.*list-laws* [])      \\ [LHS RHS Vars ListVars], true when ListVars are proper lists
+(set anvil.*list-facts* [])     \\ [L R Vars], the same laws as they were stated
 (set anvil.*law-params* [])     \\ parameters a check may mention, in the run that uses laws
 (set anvil.*law-conds* [])      \\ parameters found to need a check in that run
 (set anvil.*law-fns* [])        \\ functions changed by a law
@@ -21,6 +22,7 @@
                [[append [cons v1 v2] v3] [cons v1 [append v2 v3]] [v1 v2 v3]]])
          (set anvil.*whole-fns* [])
          (set anvil.*list-laws* [[[append v1 []] v1 [v1] [v1]]])
+         (set anvil.*list-facts* [])
          (set anvil.*law-params* [])
          (set anvil.*law-conds* [])
          (set anvil.*law-notes* [])
@@ -113,6 +115,7 @@
   L R Vars ->
     (let Lists (anvil.list-vars-all [L R] [] [])
          Add (/. A (/. B (set anvil.*list-laws* [[A B Vars Lists] | (value anvil.*list-laws*)])))
+         _ (if (= Lists fail) skip (set anvil.*list-facts* [[L R Vars] | (value anvil.*list-facts*)]))
       (cases (= Lists fail) skip
              (anvil.kbo> L R Vars) ((Add L) R)
              (anvil.kbo> R L Vars) ((Add R) L)

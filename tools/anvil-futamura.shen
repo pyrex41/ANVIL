@@ -46,14 +46,22 @@
     where (symbol? X)
   X _ -> X)
 
+\\ After (= X Y) is found true, X is replaced by Y, if being equal to Y means
+\\ being Y. It does not for numbers: a whole number equals the same number kept as
+\\ a decimal, but multiplying one can overflow where the other does not.
 (define anvil.propagate-eq
   [= X Y] Env DynVars -> [[X | Y] | Env]
-    where (and (symbol? X) (element? X DynVars) (anvil.pure-term? Y DynVars))
+    where (and (symbol? X) (element? X DynVars) (anvil.equal-is-same? Y DynVars))
   [= Y X] Env DynVars -> [[X | Y] | Env]
-    where (and (symbol? X) (element? X DynVars) (anvil.pure-term? Y DynVars))
+    where (and (symbol? X) (element? X DynVars) (anvil.equal-is-same? Y DynVars))
   [and A B] Env DynVars ->
     (anvil.propagate-eq B (anvil.propagate-eq A Env DynVars) DynVars)
   _ Env _ -> Env)
+
+(define anvil.equal-is-same?
+  [protect _] _ -> true
+  [cons A B] DynVars -> (and (anvil.equal-is-same? A DynVars) (anvil.equal-is-same? B DynVars))
+  X DynVars -> (and (not (number? X)) (anvil.static-atom? X DynVars)))
 
 (define anvil.pure-num-op?
   Op -> (element? Op [+ - * > < >= <=]))
@@ -80,7 +88,8 @@
              true [= [cons A B] [cons C D]]))
   [= A B] DynVars -> (= A B)
     where (and (anvil.static-atom? A DynVars) (anvil.static-atom? B DynVars))
-  [Op A B] _ -> (eval-kl [Op A B])
+  \\ Left for the program to do if it fails, as it does on overflow.
+  [Op A B] _ -> (trap-error (eval-kl [Op A B]) (/. E [Op A B]))
     where (and (anvil.pure-num-op? Op) (number? A) (number? B))
   [number? X] DynVars -> (number? X) where (anvil.static-atom? X DynVars)
   [string? X] DynVars -> (string? X) where (anvil.static-atom? X DynVars)

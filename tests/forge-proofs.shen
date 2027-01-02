@@ -1,6 +1,6 @@
 \\ tests/forge-proofs.shen
 \\ The proofs that forge runs: right results are proved, and wrong ones are not.
-\\ Run with build/prover, after examples/futamura.shen.
+\\ Run with build/prover, after examples/futamura.shen and tests/proof-checks.shen.
 
 (anvil.allow-unfold [band poly steps repeated scaled])
 
@@ -44,41 +44,6 @@
 (define apart X -> (map (/. Y (steps [[add 1]] Y)) X))
 (define half X -> (* (band [] X) 0.5))
 
-\\ -------------------- running them --------------------
-(define job-for
-  F -> (let _ (set anvil.*bundle-targets* [])
-            _ (anvil.supercompile-fn F)
-            T (hd (value anvil.*bundle-targets*))
-         (if (hd (tl T)) (anvil.pf.job T) (error "~A was not changed" F))))
-
-(define expect-proved
-  F Loop -> (let Job (job-for F)
-                 Out (anvil.pf.prove Job)
-                 _ (if (= Loop (not (empty? (hd (tl (tl (tl Job))))))) ok (error "~A: expected ~A for a loop" F Loop))
-              (if (= (hd Out) proved)
-                  (do (output "PROVED ~A~%" F) Job)
-                  (error "~A was not proved: ~A" F (hd (tl Out))))))
-
-\\ Change [Name Before After Loops Defs] in one part, and see it refused.
-(define refused
-  Label Job Part Old New ->
-    (let Wrong (in-part Part Old New Job)
-         Out (if (= Wrong Job) (error "~A changes nothing" Label) (anvil.pf.prove Wrong))
-      (if (= (hd Out) proved)
-          (error "~A was proved" Label)
-          (output "REFUSED ~A: ~A~%" Label (hd (tl Out))))))
-
-(define in-part
-  0 Old New [X | Xs] -> [(change Old New X) | Xs]
-  N Old New [X | Xs] -> [X | (in-part (- N 1) Old New Xs)])
-(define change
-  any New _ -> New
-  Old New Old -> New
-  Old New [X | Xs] -> [(change Old New X) | (change Old New Xs)]
-  _ _ X -> X)
-
-(define body-of
-  [_ _ [defun _ _ B] _ _] -> B)
 \\ What the code adds 5 to.
 (define sum-arg
   [+ 5 X] -> X
@@ -87,15 +52,10 @@
 (define sum-arg-in
   [] -> none
   [X | Xs] -> (let A (sum-arg X) (if (= A none) (sum-arg-in Xs) A)))
-(define param-of
-  [_ _ [defun _ [P | _] _] _ _] -> P)
 \\ The function that ANVIL added, and its definition.
 (define added-to
   [_ _ _ [[_ New _] | _] Defs] -> (anvil.pf.defined-in New Defs))
 
-(set after 2)
-(set loops 3)
-(set defs 4)
 
 (define not-proved
   F Reason -> (let Out (anvil.pf.prove (job-for F))
@@ -182,6 +142,6 @@
 (hol.theorem same-lit-same [! l m [= [same-lit same-string l m] [= [atom m] [atom l]]]]
   [(hol.intros [l m]) (hol.cases-on l) (hol.cases-on m) (hol.auto [same-string])])
 (hol.theorem assumptions-hold
-  (anvil.pf.name-strings [and [list-prims small-port same-string] [same-string "0" "0"] [~ [same-string "0" "5"]]])
-  [(hol.simp [list-prims small-port names-differ same-lit-same same-string])])
+  (anvil.pf.name-strings [and [list-prims small-port same-string] [value-prims small-port] [same-string "0" "0"] [~ [same-string "0" "5"]]])
+  [(hol.simp [list-prims value-prims small-port names-differ same-lit-same same-string])])
 (output "ASSUMPTIONS HOLD for a small port~%")

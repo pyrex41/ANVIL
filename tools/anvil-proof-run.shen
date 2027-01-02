@@ -236,6 +236,8 @@
   [app [app [app [var port _] [const P _]] Vs] W] ->
     (anvil.pf.run-arithmetic (get P anvil.pf.string) (anvil.pf.run-two-numbers Vs) P Vs W)
     where (not (empty? (anvil.pf.run-two-numbers Vs)))
+  [app [app [app [app [app [app [app [const answer T] Port] Full] Apps] Fns] Env] B] S] ->
+    (anvil.pf.list-answer [app [app [app [app [app [app [app [const answer T] Port] Full] Apps] Fns] Env] B] S])
   _ -> same)
 
 \\ --- Numbers ---
@@ -467,7 +469,7 @@
                 C (hol.head-name Tm1)
              (cases (anvil.pf.match-call? C) (hol.then-conv Th (anvil.pf.match-ret then-ret [Tm1]))
                     (= C pair) (hol.then-conv Th (anvil.pf.run-full SS Tm1))
-                    (element? C [go choose then]) Th
+                    (element? C [go choose then cond]) Th
                     true (error "cannot follow ~A" (hol.show Tm1)))))
 
 (define anvil.pf.match-call?
@@ -507,9 +509,19 @@
          ThY (anvil.pf.match-beta (anvil.pf.match-code (hd Env) Y) Y)
          X1 (hol.after ThX X)
          Y1 (hol.after ThY Y)
-      (anvil.pf.match-from ThX ThY
-        (anvil.pf.match-codes Env Fuel (anvil.pf.match-paused X1) (anvil.pf.match-paused Y1) X1 Y1)
-        [app [app More X] Y])))
+      (anvil.pf.match-lists Env Fuel ThX ThY [app [app More X] Y] X1 Y1
+        (freeze (anvil.pf.match-codes Env Fuel (anvil.pf.match-paused X1) (anvil.pf.match-paused Y1) X1 Y1)))))
+
+\\ If a run is at a call of a list function with a known answer, go on from that,
+\\ and if it waits to know whether a value is a proper list, take both cases.
+(define anvil.pf.match-lists
+  Env Fuel ThX ThY Goal X1 Y1 Else ->
+    (let VX (anvil.pf.match-list-test X1)
+         V (if (= VX none) (anvil.pf.match-list-test Y1) VX)
+      (if (= V none)
+          (let Skip (anvil.pf.match-skip Env Fuel X1 Y1)
+            (anvil.pf.match-from ThX ThY (if (= Skip none) (thaw Else) Skip) Goal))
+          (anvil.pf.match-split Env Fuel V Goal))))
 
 \\ Beta reduce everything too, as the rules do with what they are given.
 (define anvil.pf.match-beta
@@ -702,9 +714,8 @@
          Goal (hol.tm [: [more X Y] bool])
       (if (anvil.pf.match-timeout? X1)
           (anvil.pf.match-from ThX same (anvil.pf.match-rule more-timeout [(hd (tl (hol.args X1))) Y] []) Goal)
-          (anvil.pf.match-from (hol.then-conv ThX GoX) (hol.then-conv ThY GoY)
-                  (anvil.pf.match-heads Env Fuel [(hol.head-name X2) | (hol.args X2)] [(hol.head-name Y2) | (hol.args Y2)] X2 Y2)
-                  Goal))))
+          (anvil.pf.match-lists Env Fuel (hol.then-conv ThX GoX) (hol.then-conv ThY GoY) Goal X2 Y2
+            (freeze (anvil.pf.match-heads Env Fuel [(hol.head-name X2) | (hol.args X2)] [(hol.head-name Y2) | (hol.args Y2)] X2 Y2))))))
 
 (define anvil.pf.match-timeout?
   [app [app [const pair _] [const timeout _]] _] -> true
@@ -716,6 +727,9 @@
 (set anvil.pf.*until* 0)
 (define anvil.pf.match-start
   -> (do (set anvil.pf.*pause* false)
+         (set anvil.pf.*list-calls* [])
+         (set anvil.pf.*list-laws* [])
+         (set anvil.pf.*list-notes* [])
          (set anvil.pf.*until* (+ (get-time run) (value anvil.*proof-seconds*)))))
 (define anvil.pf.match-count
   -> (if (> (get-time run) (value anvil.pf.*until*))

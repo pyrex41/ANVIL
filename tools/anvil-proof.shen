@@ -115,13 +115,16 @@
   F [_ | Defs] -> (anvil.pf.has? F Defs))
 
 \\ The definition of F, or [] if F is to count as unknown. Given goes first. Of
-\\ the kernel's functions only these three are known, as the kernel has them.
+\\ the kernel's functions only these four are known, as the kernel has them.
 (define anvil.pf.defined-in
   F [[defun F | Def] | _] -> [defun F | Def]
   F [_ | Defs] -> (anvil.pf.defined-in F Defs)
   do [] -> (protect [defun do [X Y] Y])
   not [] -> (protect [defun not [X] [if X false true]])
   empty? [] -> (protect [defun empty? [X] [cond [[= [] X] true] [true false]]])
+  append [] -> (protect [defun append [X Y] [cond [[= [] X] Y]
+                                                  [[cons? X] [cons [hd X] [append [tl X] Y]]]
+                                                  [true [simple-error "attempt to append a non-list"]]]])
   F [] -> (if (anvil.user-defun? F) (ps F) []))
 
 (define anvil.pf.callees
@@ -170,10 +173,17 @@
                          (map (/. Th [(hol.thm-concl Th) Th]) Named)))
          Prims (hol.r-eq-mp (hol.thm list-prims)
                  (hol.r-assume (hol.fm [list-prims Port [: numeq [string -> [string -> bool]]]])))
+         Checks (anvil.pf.checks Defs)
+         Values (if (empty? Checks) [] [(hol.r-assume (hol.fm [value-prims Port]))])
+         Prims2 [Prims | (map (/. Th (hol.r-eq-mp (hol.thm value-prims) Th)) Values)]
          Args (map (/. P [var (intern (cn "a-" P)) val]) Ps)
          Main [Args [called (anvil.pf.env Ps Args) B] [called (anvil.pf.env Ps Args) B2]]
-         Rules (anvil.pf.run-rules [Prims | Given])
-         Rules2 (anvil.pf.run-rules [Prims | (map (/. I (hol.r-assume (hd I))) In2)])
+         Rules (anvil.pf.run-rules (append Prims2 Given))
+         Rules2 (anvil.pf.run-rules (append Prims2 (map (/. I (hol.r-assume (hd I))) In2)))
+         _ (if (empty? Checks)
+               ok
+               (anvil.pf.list-start Rules [(hol.r-assume (hol.fm [list-prims Port [: numeq [string -> [string -> bool]]]])) (hd Values)]
+                 [Port Apps Fns] Known Checks [[Fns NewFns] | (if One [[Apps NewApps]] [])]))
          Used (anvil.pf.loops Loops (anvil.pf.called-in Known [D2]))
          Pairs [Main | (map (anvil.pf.loop Rules [Port Apps Fns] Known) Used)]
          There (anvil.pf.put-in [[NewFns Fns2] | (if One [[NewApps Apps2]] [])] In2
@@ -208,6 +218,7 @@
 (define anvil.pf.number-facts
   [] _ -> []
   [[app [app [const list-prims _] _] _] | Hs] Said -> (anvil.pf.number-facts Hs Said)
+  [[app [const value-prims _] _] | Hs] Said -> (anvil.pf.number-facts Hs Said)
   [H | Hs] Said -> (anvil.pf.number-facts Hs Said)  where (anvil.pf.said? H Said)
   [H | Hs] Said -> [(anvil.pf.number-fact H) | (anvil.pf.number-facts Hs Said)])
 
@@ -417,7 +428,7 @@
                    (if (empty? Facts) "" (make-string " (assumes ~A)" (anvil.json-join Facts ", "))))
             (anvil.manifest.record-proof F (if Calls proved-calls proved) Facts))
           (do (output "[ANVIL] Not proved: ~A (~A~A)~%" F (hd (tl Out))
-                (if (element? F (value anvil.*law-fns*)) "; it uses a law, which the proof does not cover yet" ""))
+                (if (element? F (value anvil.*law-fns*)) "; it uses a law, and the proof covers only laws about lists, behind a check" ""))
               (anvil.manifest.record-proof F unproved (tl Out))))))
 
 \\ With --require-proofs, stop before anything is saved.

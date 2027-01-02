@@ -52,8 +52,10 @@ not true of can then give different results. A manifest records which in `law_mo
 
 ## What is trusted
 
-That the laws about lists are true of proper lists (THORN proved them), and the
-code in `tools/anvil-guards.shen`. The proofs in [forge-proofs.md](forge-proofs.md)
-do not cover laws yet, so a function that uses one is reported as not proved.
+For laws about lists, nothing new: forge proves in the HOL kernel that the code with
+the check gives the same answers as the original, whatever THORN says of the law
+([forge-proofs.md](forge-proofs.md)). If that proof is not found, the function is
+reported as not proved, and rests on THORN and on `tools/anvil-guards.shen`.
+So does code that uses an arithmetic law, which the proofs do not cover.
 `tests/law_guards.py` compares specialised and original programs on random
-arithmetic and on lists, with inputs at the edges of the ranges.
+arithmetic and on lists, with inputs at the edges of the ranges. `make test-list-proofs` tests the proofs.

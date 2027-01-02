@@ -43,11 +43,34 @@ the proof fails. The old body is run among the old functions and the new body
 among the new ones. Otherwise `f` could be replaced by a function that only
 calls itself.
 
+## Laws about lists
+
+A law such as `(rev (rev Xs)) = Xs` is used behind a check that `Xs` is a proper
+list. The proof follows both branches:
+
+1. Each list function in reach gets a model, a function on HOL's lists, made from
+   its `defverified` clauses. That its code gives what the model says is proved by
+   induction.
+2. The laws are proved again, of the models, each by induction on one variable
+   with those before it. What THORN found is not relied on.
+3. Where a run waits for the check, the proof splits. Either the value is a proper
+   list, and the models and laws give the answers of the calls, or it is not, and
+   the original code runs.
+
+A function that matches more than one argument or level, or puts anything but a
+variable into a list, gets no model. A law that needs more than this induction is
+not used. In both cases the function that uses the law is reported as not proved.
+
 ## What is assumed
 
 - What `cons`, `hd`, `tl`, `cons?` and `=` do on lists and literals
   (`list-prims` in `tools/anvil-proof-run.shen`). Of the other primitives only
   that they are functions of their arguments and the state.
+- Where a check for a proper list is used, also that only a pair is a `cons`, that
+  functions and the like are not equal to `()`, and that any value equals itself
+  (`value-prims` in `tools/anvil-proof-lists.shen`). The last is true of Shen/JIT
+  even for not-a-number.
+- The definitions of `append`, `do`, `not` and `empty?`, as the Shen kernel has them.
 - The definitions of the functions in reach, as they are when `f` is
   specialised. Loops that the specialiser adds are taken to be there already.
 - Facts about particular numbers, such as `10 + 3 is 13`. They are computed
@@ -62,8 +85,8 @@ put together is not proved.
 
 ## When there is no proof
 
-- **The code uses a law**, such as `a*b + a*c = a*(b+c)`, with or without a
-  check of the inputs ([laws.md](laws.md)). The proof does not use laws yet.
+- **The code uses an arithmetic law**, such as `a*b + a*c = a*(b+c)`, or any law
+  with no check of the inputs ([laws.md](laws.md)).
 - **The same steps are done in another order.** In `exec-loop` a `tl` is moved
   past an addition.
 - **Specialised code is inside a function or `freeze` that is returned** or
@@ -82,8 +105,9 @@ put together is not proved.
 | `tools/anvil-proof-answer.shen` | The answer of a run without a bound on its calls |
 | `tools/anvil-proof-replace.shen` | The theorems about replacing a function |
 | `tools/anvil-proof-run.shen` | Runs two bodies side by side |
+| `tools/anvil-proof-lists.shen` | Laws about proper lists |
 | `tools/anvil-proof.shen` | Translates KLambda, proves one function, reports |
-| `tests/forge-proofs.shen` | Right results are proved and altered ones refused |
+| `tests/forge-proofs.shen`, `tests/list-law-proofs.shen` | Right results are proved and altered ones refused |
 
 `make test-proofs` runs the tests. They also check that the assumptions on lists
 can be met, and that the theorems use no axioms but the kernel's three.

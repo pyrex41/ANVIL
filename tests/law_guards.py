@@ -93,6 +93,22 @@ def main():
         if checked < 20:
             sys.exit(f"only {checked} arithmetic functions used a law")
 
+        # Equal numbers may be a whole number and a decimal, and then only one overflows.
+        # A constant that overflows is left for the program to fail on.
+        source.write_text("""(define squared X Y -> (if (= X Y) (* X X) no))
+(define known X -> (if (= X 3037000500) (* X X) no))
+(define constant -> (squared 3037000500 3037000500))
+(define decimal -> (- (+ 3037000500 0.5) 0.5))
+(define show F -> (output "~S~%" (trap-error (thaw F) (/. E (error-to-string E)))))
+(define app-main -> [(show (freeze (squared 3037000500 (decimal)))) (show (freeze (squared (decimal) 3037000500)))
+                     (show (freeze (known (decimal)))) (show (freeze (constant)))])
+(anvil.allow-unfold [squared])
+""")
+        forge(source, tmp / "plain", fns=["show"])
+        forge(source, tmp / "fast")
+        if run(tmp / "plain") != run(tmp / "fast") or len(run(tmp / "plain")) != 4:
+            sys.exit(f"equal numbers were mixed up: {run(tmp / 'plain')} and {run(tmp / 'fast')}")
+
         # The flag uses laws with no check, says so, and gives the other answer.
         source.write_text((ROOT / "examples/factor.shen").read_text().split("(define app-main")[0]
                           + '(define app-main -> (output "~S~%" (factor-expr 0.1 0.2 0.3)))\n')
