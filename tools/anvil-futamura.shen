@@ -400,7 +400,7 @@
     (let DArgs (map (/. A (anvil.sc Fuel A Env Stack DynVars)) Args)
          Folded (anvil.eval-pure [Op | DArgs] DynVars)
          Rewritten (if (cons? Folded)
-                       (anvil.rewrite-safely Folded (value anvil.*rules*))
+                       (anvil.apply-laws Folded)
                        Folded)
       (if (not (= Rewritten Folded))
           (anvil.sc (- Fuel 1) Rewritten Env Stack DynVars)
@@ -710,6 +710,8 @@
       (anvil.record-egraph-variants F Params Body Opt1 Opt2 OptBody Rest)))
 
 (define anvil.optimize-residual
+  [defun F Params Body] -> [defun F Params (anvil.guard-arith Body)]
+    where (= (value anvil.*law-mode*) guard)
   [defun F Params Body] ->
     (let SavedTrace (value anvil.*egraph-trace*)
          SavedAlts (value anvil.*last-egraph-alts*)
@@ -731,11 +733,14 @@
          _ (set anvil.*spec-cache* [])
          _ (set anvil.*last-egraph-alts* [])
          _ (anvil.bundle.reset-egraph-trace)
-         Opt1 (anvil.sc (value anvil.*sc-fuel*) Body [] [] Params)
-         Opt2 (anvil.egraph-optimize Opt1)
+         _ (set anvil.*law-notes* [])
+         Guard (= (value anvil.*law-mode*) guard)
+         Opt1 (anvil.sc-laws F Body Params)
+         Opt2 (if Guard (anvil.guard-arith Opt1) (anvil.egraph-optimize Opt1))
+         _ (if (or Guard (= Opt2 Opt1)) skip (anvil.law-note assumed))
          Alts (value anvil.*last-egraph-alts*)
-         OptBody (if (= Opt2 Opt1)
-                     Opt1
+         OptBody (if (or Guard (= Opt2 Opt1))
+                     Opt2
                      (anvil.sc (value anvil.*sc-fuel*) Opt2 [] [] Params))
          _ (anvil.record-egraph-variants F Params Body Opt1 Opt2 OptBody Alts)
          ResDefs (map (fn anvil.optimize-residual) (reverse (value anvil.*residual-defs*)))
@@ -763,6 +768,7 @@
                    (output "[ANVIL] Supercompiled ~A (~A residual helpers)~%"
                            F (length ResDefs)))
                skip)
+         _ (anvil.report-laws F)
       OptBody)
   _ -> skip)
 

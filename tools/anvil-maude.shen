@@ -22,6 +22,7 @@
          (set anvil.*egraph-rules* [])
          (set anvil.*weights* [])
          (set anvil.*prec* [])
+         (anvil.reset-guards)
          ok))
 
 (define anvil.declare

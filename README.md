@@ -47,19 +47,19 @@ export PATH="$PWD/build:$PATH"
 anvil forge --closed --print-kl examples/packet.shen -e app-main -o packet-app handle-frame
 ./packet-app
 
-anvil forge --closed --print-kl examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
-anvil forge --closed --print-kl examples/tree.shen -e app-main -o tree-app fast-sum
+anvil forge --closed --print-kl --assume-laws examples/factor.shen -e app-main -o factor-app factor-expr factor-comm factor-fold
+anvil forge --closed --print-kl --assume-laws examples/tree.shen -e app-main -o tree-app fast-sum
 anvil forge --closed --print-kl examples/futamura.shen -e app-main -o futamura-app fast-pipeline run-loop
 ```
 
-In `packet.shen`, ANVIL proves `rev-involutive` by structural induction, removes `(rev (rev Frame))` and the dead error branch, and emits `[defun handle-frame [V] [hd V]]` with THORN and `rev` tree-shaken out.
+In `packet.shen`, ANVIL proves `rev-involutive` by structural induction, and emits code that returns `(hd Frame)` when the frame is a proper list and runs the original otherwise. Laws are used only behind such a check, where it pays for itself. `--assume-laws` leaves the checks out, so other inputs (decimals, improper lists) can give different results. See [docs/laws.md](docs/laws.md).
 
 ### 2. Gate closed-binary emission on HOL4 K14 (via Búri)
 
 With a sibling checkout at `../buri` and its locked HOL4 K14 toolchain installed:
 
 ```sh
-tools/forge-verified.sh examples/factor.shen app-main build/factor-app build/factor-bundle \
+tools/forge-verified.sh --assume-laws examples/factor.shen app-main build/factor-app build/factor-bundle \
   factor-expr factor-comm factor-fold
 ```
 
@@ -68,7 +68,7 @@ ANVIL is treated as untrusted: Búri checks SHA-256 digests and the KLambda allo
 ### 3. Screen candidate variants with `prop` shrinking
 
 ```sh
-python3 -B tools/frontier.py examples/factor.shen -e app-main \
+python3 -B tools/frontier.py --assume-laws examples/factor.shen -e app-main \
   --store build/frontier --rounds 3 factor-expr factor-comm factor-fold
 ```
 

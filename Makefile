@@ -5,7 +5,7 @@ THORN := $(KERNEL_DIR)/lib/thorn
 STLIB := $(JIT_DIR)/shen-jit-stlib
 DEPS_STAMP := $(if $(filter .deps/jit,$(JIT_DIR)),.deps/ready,)
 BENCH := $(PYTHON) -B tests/bench/anvil_compile.py
-ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-manifest.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-plan.shen tools/anvil-planner.shen tools/anvil-shen0.shen
+ANVIL_TOOLS := tools/anvil-maude.shen tools/anvil-complete.shen tools/anvil-manifest.shen tools/anvil-futamura.shen tools/anvil-verify.shen tools/anvil-guards.shen tools/anvil-plan.shen tools/anvil-planner.shen tools/anvil-shen0.shen
 # What `forge` proves its output with: the HOL library, a model of KLambda, and the prover.
 PROOF_TOOLS := $(foreach f,hol-tactics hol-theory hol-inductive hol-datatype hol-data anvil-proof-model anvil-proof-answer anvil-proof-replace anvil-proof-run anvil-proof,tools/$(f).shen)
 
@@ -25,7 +25,7 @@ build/prover: $(DEPS_STAMP) tests/anvil-setup.shen tools/anvil-memo.shen tools/a
 	  -l "$(abspath tools/anvil-memo.shen)" -l "$(abspath tools/anvil-program.shen)" \
 	  -l "$(abspath tools/anvil-maude.shen)" -l "$(abspath tools/anvil-complete.shen)" \
 	  -l "$(abspath tools/anvil-manifest.shen)" \
-	  -l "$(abspath tools/anvil-futamura.shen)" -l "$(abspath tools/anvil-verify.shen)" \
+	  -l "$(abspath tools/anvil-futamura.shen)" -l "$(abspath tools/anvil-verify.shen)" -l "$(abspath tools/anvil-guards.shen)" \
 	  -l "$(abspath tools/anvil-plan.shen)" -l "$(abspath tools/anvil-planner.shen)" -l "$(abspath tools/hol-kernel.shen)" -l "$(abspath tools/hol-egraph.shen)" -l "$(abspath tools/hol-numbers.shen)" -l "$(abspath tools/hol-smt.shen)" -l "$(abspath tools/anvil-shen0.shen)" \
 	  $(foreach f,$(PROOF_TOOLS),-l "$(abspath $(f))") \
 	  -l "$(abspath tools/cli.shen)" -e '(anvil.memo.enable)' -e '(shen-jit.save-executable "$(abspath $@).tmp" [])' >/dev/null </dev/null
@@ -45,6 +45,7 @@ test-cli: build/anvil
 
 test-anvil: build/anvil
 	$(PYTHON) -B tests/anvil.py
+	$(PYTHON) -B tests/law_guards.py
 
 test-hol: $(DEPS_STAMP) tools/hol-kernel.shen tools/hol-egraph.shen tools/hol-numbers.shen tools/hol-smt.shen tests/hol.shen
 	"$(abspath $(STLIB))" eval -l "$(abspath tools/hol-kernel.shen)" -l "$(abspath tools/hol-egraph.shen)" -l "$(abspath tools/hol-numbers.shen)" -l "$(abspath tools/hol-smt.shen)" -l "$(abspath tests/hol.shen)"

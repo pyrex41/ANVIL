@@ -62,9 +62,8 @@ put together is not proved.
 
 ## When there is no proof
 
-- **The code was rewritten by equations**, such as `a*b + a*c = a*(b+c)`. The
-  proof does not use laws from `defverified` or `anvil.verify-law`. On values
-  that are not numbers, the two sides can fail differently.
+- **The code uses a law**, such as `a*b + a*c = a*(b+c)`, with or without a
+  check of the inputs ([laws.md](laws.md)). The proof does not use laws yet.
 - **The same steps are done in another order.** In `exec-loop` a `tl` is moved
   past an addition.
 - **Specialised code is inside a function or `freeze` that is returned** or

@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     # 3. Verify & forge packet.shen (--closed) and inspect eliminated KLambda.
     packet_src = shutil.copy(ROOT / "examples/packet.shen", work / "packet.shen")
     packet_bin = work / "packet-app"
-    out = run(cli, "forge", "--closed", "--print-kl", packet_src,
+    out = run(cli, "forge", "--assume-laws", "--closed", "--print-kl", packet_src,
               "-e", "app-main", "-o", packet_bin, "handle-frame", cwd=work)
     if "[ANVIL] Not proved: handle-frame (" not in out:
         raise SystemExit(f"the proof does not use laws, yet handle-frame is not reported:\n{out}")
@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     # 5. Forge factor.shen (--closed) and verify native -m egraph factoring & folding.
     factor_src = shutil.copy(ROOT / "examples/factor.shen", work / "factor.shen")
     factor_bin = work / "factor-app"
-    out = run(cli, "forge", "--closed", "--print-kl", factor_src,
+    out = run(cli, "forge", "--assume-laws", "--closed", "--print-kl", factor_src,
               "-e", "app-main", "-o", factor_bin,
               "factor-expr", "factor-comm", "factor-fold", cwd=work)
     for marker in ("[ANVIL] Verified mul-dist",
@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
 
     # 10. Move 1: Call-graph auto-discovery (zero trailing target names on CLI).
     packet_auto_bin = work / "packet-auto"
-    out = run(cli, "forge", "--closed", "--print-kl", packet_src,
+    out = run(cli, "forge", "--assume-laws", "--closed", "--print-kl", packet_src,
               "-e", "app-main", "-o", packet_auto_bin, cwd=work)
     auto_kl = [l for l in out.splitlines() if l.startswith("[ANVIL] KL handle-frame:")]
     if (len(auto_kl) != 1 or "[hd " not in auto_kl[0]
@@ -238,7 +238,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     # 11. Move 3: defdata tree induction, mirror elimination (auto-discovered), and partial rejection.
     tree_src = shutil.copy(ROOT / "examples/tree.shen", work / "tree.shen")
     tree_bin = work / "tree-app"
-    out = run(cli, "forge", "--closed", "--print-kl", tree_src,
+    out = run(cli, "forge", "--assume-laws", "--closed", "--print-kl", tree_src,
               "-e", "app-main", "-o", tree_bin, cwd=work)
     for marker in ("[ANVIL] Verified mirror-involutive",
                    "[ANVIL] Verified sum-mirror-invariant",
@@ -357,7 +357,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
 
     manifest_path = work / "packet-manifest.json"
     packet_prof_bin = work / "packet-prof"
-    out = run(cli, "forge", "--closed", "--profile", "--manifest", manifest_path,
+    out = run(cli, "forge", "--assume-laws", "--closed", "--profile", "--manifest", manifest_path,
               packet_src, "-e", "app-main", "-o", packet_prof_bin, cwd=work)
     if "[ANVIL] Profile (ms):" not in out or "[ANVIL] Wrote manifest" not in out:
         raise SystemExit(f"missing profile or manifest output:\n{out}")
@@ -545,7 +545,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
 
     factor_bundle = work / "factor-bundle"
     factor_bundle.mkdir()
-    out = run(cli, "forge", "--buri-bundle", factor_bundle, "--print-kl",
+    out = run(cli, "forge", "--assume-laws", "--buri-bundle", factor_bundle, "--print-kl",
               factor_src, "-e", "app-main", "-o", "/dev/null",
               "factor-expr", "factor-comm", "factor-fold", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {factor_bundle}" not in out:
@@ -563,7 +563,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     # Verify alpha-normalization determinism across runs (zero gensym drift).
     factor_bundle_2 = work / "factor-bundle-2"
     factor_bundle_2.mkdir()
-    run(cli, "forge", "--buri-bundle", factor_bundle_2,
+    run(cli, "forge", "--assume-laws", "--buri-bundle", factor_bundle_2,
         factor_src, "-e", "app-main", "-o", "/dev/null",
         "factor-expr", "factor-comm", "factor-fold", cwd=work)
     if (factor_bundle / "spec.kl").read_bytes() != (factor_bundle_2 / "spec.kl").read_bytes():
@@ -582,7 +582,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     # Verify --legacy-json opt-in still emits matching certificate.json.
     factor_legacy_bundle = work / "factor-legacy-bundle"
     factor_legacy_bundle.mkdir()
-    run(cli, "forge", "--buri-bundle", factor_legacy_bundle, "--legacy-json",
+    run(cli, "forge", "--assume-laws", "--buri-bundle", factor_legacy_bundle, "--legacy-json",
         factor_src, "-e", "app-main", "-o", "/dev/null",
         "factor-expr", "factor-comm", "factor-fold", cwd=work)
     _, _, _, cert = check_bundle_digests(factor_legacy_bundle, factor_src, expect_legacy_json=True)
@@ -604,7 +604,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     # 9. Buri proof-carrying bundle for packet.shen (handle-frame, callee closure + cert-v3).
     packet_bundle = work / "packet-bundle"
     packet_bundle.mkdir()
-    out = run(cli, "forge", "--buri-bundle", packet_bundle,
+    out = run(cli, "forge", "--assume-laws", "--buri-bundle", packet_bundle,
               packet_src, "-e", "app-main", "-o", "/dev/null", "handle-frame", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {packet_bundle}" not in out:
         raise SystemExit(f"missing Buri bundle confirmation for packet.shen:\n{out}")
@@ -624,7 +624,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
     tree_bundle_src = shutil.copy(ROOT / "examples/tree.shen", work / "tree-bundle.shen")
     tree_bundle = work / "tree-bundle"
     tree_bundle.mkdir()
-    out = run(cli, "forge", "--buri-bundle", tree_bundle,
+    out = run(cli, "forge", "--assume-laws", "--buri-bundle", tree_bundle,
               tree_bundle_src, "-e", "app-main", "-o", "/dev/null", "fast-sum", cwd=work)
     if f"[ANVIL] Wrote Buri bundle {tree_bundle}" not in out:
         raise SystemExit(f"missing Buri bundle confirmation for tree.shen:\n{out}")
@@ -686,7 +686,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         gated_bin = work / "gated-factor-app"
         has_hol4 = (buri_dir / ".tools/hol4-k14/bin/Holmake").is_file() or bool(shutil.which("Holmake"))
         factor_env = None if has_hol4 else {**os.environ, "BURI_PROVE": "0"}
-        out = run("bash", ROOT / "tools/forge-verified.sh",
+        out = run("bash", ROOT / "tools/forge-verified.sh", "--assume-laws",
                   factor_src, "app-main", gated_bin, gated_bundle,
                   "factor-expr", "factor-comm", "factor-fold",
                   cwd=work, timeout=360, env=factor_env)
@@ -704,7 +704,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         # Verify Phase 4 proof-gated closed emission on packet.shen (handle-frame).
         gated_packet_bundle = work / "gated-packet-bundle"
         gated_packet_bin = work / "gated-packet-app"
-        out = run("bash", ROOT / "tools/forge-verified.sh",
+        out = run("bash", ROOT / "tools/forge-verified.sh", "--assume-laws",
                   packet_src, "app-main", gated_packet_bin, gated_packet_bundle,
                   "handle-frame", cwd=work, timeout=240, env=factor_env)
         if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
@@ -720,7 +720,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         # Verify Phase 4 proof-gated closed emission on tree.shen (fast-sum).
         gated_tree_bundle = work / "gated-tree-bundle"
         gated_tree_bin = work / "gated-tree-app"
-        out = run("bash", ROOT / "tools/forge-verified.sh",
+        out = run("bash", ROOT / "tools/forge-verified.sh", "--assume-laws",
                   tree_bundle_src, "app-main", gated_tree_bin, gated_tree_bundle,
                   "fast-sum", cwd=work, timeout=600, env=factor_env)
         if "PASS anvil-check" not in out or "[ANVIL] Emitted verified closed binary:" not in out:
@@ -760,7 +760,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
             "(defun factor-fold (X) 0)\n"
         )
         frontier_store = work / "frontier-store"
-        out = run("python3", "-B", ROOT / "tools/frontier.py",
+        out = run("python3", "-B", ROOT / "tools/frontier.py", "--assume-laws",
                   factor_src, "-e", "app-main", "--store", frontier_store,
                   "--candidate", f"broken-zero={bad_cand}", "--rounds", "2",
                   "factor-expr", "factor-comm", "factor-fold", cwd=work)
@@ -784,7 +784,7 @@ with tempfile.TemporaryDirectory(prefix="anvil-test-") as tmp:
         if "proven_frontier" not in reg or "candidate_frontier" not in reg:
             raise SystemExit(f"missing proven_frontier/candidate_frontier in registry: {reg}")
         # Re-run frontier.py on the same store to confirm deterministic spec_key cache hit (still 1 registry.json).
-        run("python3", "-B", ROOT / "tools/frontier.py",
+        run("python3", "-B", ROOT / "tools/frontier.py", "--assume-laws",
             factor_src, "-e", "app-main", "--store", frontier_store,
             "--rounds", "2", "factor-expr", "factor-comm", "factor-fold", cwd=work)
         reg_files_after = list(frontier_store.glob("*/registry.json"))

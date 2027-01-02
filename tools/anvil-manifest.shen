@@ -443,6 +443,7 @@
                    (cn "  " (anvil.json-kv "fuzz_checks" FuzzJson))
                    (cn "  " (anvil.json-kv "defverified" DefvJson))
                    (cn "  " (anvil.json-kv "verified_laws" LawsJson))
+                   (cn "  " (anvil.json-kv "law_mode" (anvil.json-str (str (value anvil.*law-mode*)))))
                    (cn "  " (anvil.json-kv "egraph_rule_count" (str (length (value anvil.*egraph-rules*)))))
                    (cn "  " (anvil.json-kv "targets" ScJson))
                    (cn "  " (anvil.json-kv "proofs" (anvil.json-array (map (fn anvil.json-proof-entry) (reverse (value anvil.*proof-log*))))))

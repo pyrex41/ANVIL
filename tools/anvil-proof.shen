@@ -408,7 +408,7 @@
 \\ -------------------- reporting --------------------
 (define anvil.prove-target
   [[F | _] []] -> (anvil.manifest.record-proof F unchanged [])
-  [[F _ [defun _ Ps _] _ _ _ Rewrites] Job] ->
+  [[F _ [defun _ Ps _] | _] Job] ->
     (let Out (anvil.pf.prove Job)
       (if (= (hd Out) proved)
           (let Facts (hd (tl (hd (tl Out))))
@@ -417,7 +417,7 @@
                    (if (empty? Facts) "" (make-string " (assumes ~A)" (anvil.json-join Facts ", "))))
             (anvil.manifest.record-proof F (if Calls proved-calls proved) Facts))
           (do (output "[ANVIL] Not proved: ~A (~A~A)~%" F (hd (tl Out))
-                (if (empty? Rewrites) "" "; it was rewritten by equations, which the proof does not use"))
+                (if (element? F (value anvil.*law-fns*)) "; it uses a law, which the proof does not cover yet" ""))
               (anvil.manifest.record-proof F unproved (tl Out))))))
 
 \\ With --require-proofs, stop before anything is saved.

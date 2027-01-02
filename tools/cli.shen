@@ -1,5 +1,5 @@
 (define anvil.cli.usage
-  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] [--hol-check] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--legacy-json] [--hol-check] [--emit-shen0 OUT.shen0] [--no-proofs | --require-proofs] [--proof-seconds N] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
+  -> (output "Usage: anvil prove [--cache] FILE~%       anvil compile [--closed] [--cache] FILE -o EXECUTABLE~%       anvil solve [--cache] FILE~%       anvil verify [--manifest FILE] [--profile] [--hol-check] FILE | --check-manifest FILE~%       anvil forge [--closed] [--print-kl] [--profile] [--manifest FILE] [--buri-bundle DIR] [--legacy-json] [--hol-check] [--emit-shen0 OUT.shen0] [--no-proofs | --require-proofs] [--proof-seconds N] [--assume-laws] FILE -e ENTRY -o EXECUTABLE [FN ...]~%"))
 
 (define anvil.cli.compile
   ["--cache" | Args] Closed false -> (anvil.cli.compile Args Closed true)
@@ -38,15 +38,17 @@
       (if (and (number? Seconds) (> Seconds 0))
           (do (set anvil.*proof-seconds* Seconds) (anvil.cli.forge Args Closed PrintKL))
           (do (anvil.cli.usage) (shen-jit.exit 2))))
+  ["--assume-laws" | Args] Closed PrintKL ->
+    (do (set anvil.*law-mode* assume) (anvil.cli.forge Args Closed PrintKL))
   ["--emit-shen0" OutPath | Args] Closed PrintKL ->
     (do (set anvil.*emit-shen0-path* OutPath) (anvil.cli.forge Args Closed PrintKL))
   [Source "-e" Entry "-o" Target | Fns] Closed PrintKL ->
     (let EntrySym (intern Entry)
          FnSyms (map (fn intern) Fns)
       (anvil.build-verified-opts Source Target EntrySym FnSyms Closed PrintKL))
-    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "--no-proofs" "--require-proofs" "--proof-seconds" "-e" "-o"]))
-               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "--no-proofs" "--require-proofs" "--proof-seconds" "-e" "-o"]))
-               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "--no-proofs" "--require-proofs" "--proof-seconds" "-e" "-o"])))
+    where (and (not (element? Source ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "--no-proofs" "--require-proofs" "--proof-seconds" "--assume-laws" "-e" "-o"]))
+               (not (element? Entry ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "--no-proofs" "--require-proofs" "--proof-seconds" "--assume-laws" "-e" "-o"]))
+               (not (element? Target ["--closed" "--print-kl" "--profile" "--manifest" "--buri-bundle" "--legacy-json" "--hol-check" "--emit-shen0" "--no-proofs" "--require-proofs" "--proof-seconds" "--assume-laws" "-e" "-o"])))
   _ _ _ -> (do (anvil.cli.usage) (shen-jit.exit 2)))
 
 (define anvil.cli.verify
